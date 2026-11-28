@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/kdraigo/dev_sdk/orderplan"
+	"github.com/kdraigo/dev_sdk/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -81,4 +82,20 @@ func TestOpenManual_Refusals(t *testing.T) {
 	tk.EntryType, tk.Entry = orderplan.AtLimit, 64900
 	_, err = Open(context.Background(), protectedVenue{venue: &venue{}}, tk, fast())
 	assert.ErrorContains(t, err, "a limit entry needs both its stop and its target")
+}
+
+// A fill answered without its price is read back once for it (wiki bug #83).
+func TestOpen_FillWithoutPriceIsReadBack(t *testing.T) {
+	answer := types.Order{ID: "e-1", Status: types.OrderStatusFilled, Quantity: 0.01}
+	v := &venue{entry: answer, reads: []types.Order{{ID: "e-1", Status: types.OrderStatusFilled, Quantity: 0.01, FilledQty: 0.01, AveragePrice: 65012.5}}}
+	res, err := Open(context.Background(), v, ticket(orderplan.Long), fast())
+	require.NoError(t, err)
+	assert.Equal(t, 65012.5, res.AvgPrice)
+	assert.Equal(t, 0.01, res.Filled)
+
+	// A complete answer needs no read.
+	v = &venue{entry: filled, reads: []types.Order{{ID: "e-1", Status: types.OrderStatusFilled, FilledQty: 0.01, AveragePrice: 1}}}
+	res, err = Open(context.Background(), v, ticket(orderplan.Long), fast())
+	require.NoError(t, err)
+	assert.Equal(t, 65010.0, res.AvgPrice)
 }

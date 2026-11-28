@@ -29,6 +29,44 @@ type VenueFactory func(ctx context.Context, symbol string) (orderexec.Venue, err
 // mainnet the guard also wants KDRAIGO_LIVE_ARMED=1 in this process's
 // environment, which this code never sets.
 func LiveVenues(cfg *Config, keys Keys) VenueFactory {
+	return Cached(liveVenues(cfg, keys), venueTTL)
+}
+
+// venueTTL is how long a prepared venue is reused: an hour, so the contract's
+// rules and the clock offset are read again now and then.
+const venueTTL = time.Hour
+
+// Cached reuses each symbol's prepared venue for ttl instead of preparing a
+// new one on every call: the console and the state report ask every 15 to
+// 30 s, and each preparation reads the venue's rules and time (wiki bug #84).
+// A failed preparation is not kept.
+func Cached(f VenueFactory, ttl time.Duration) VenueFactory {
+	type entry struct {
+		v  orderexec.Venue
+		at time.Time
+	}
+	var mu sync.Mutex
+	cache := map[string]entry{}
+	return func(ctx context.Context, symbol string) (orderexec.Venue, error) {
+		key := strings.ToUpper(strings.ReplaceAll(symbol, "/", ""))
+		mu.Lock()
+		e, ok := cache[key]
+		mu.Unlock()
+		if ok && time.Since(e.at) < ttl {
+			return e.v, nil
+		}
+		v, err := f(ctx, symbol)
+		if err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		cache[key] = entry{v: v, at: time.Now()}
+		mu.Unlock()
+		return v, nil
+	}
+}
+
+func liveVenues(cfg *Config, keys Keys) VenueFactory {
 	return func(ctx context.Context, symbol string) (orderexec.Venue, error) {
 		tc := &types.Config{
 			Environment: cfg.Environment(),

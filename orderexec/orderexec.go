@@ -250,6 +250,14 @@ func waitOrder(ctx context.Context, v Venue, venue, symbol string, qty float64, 
 	for {
 		switch cur.Status {
 		case types.OrderStatusFilled:
+			// A placement can answer FILLED before it says at what price
+			// (Binance futures: avgPrice 0 on a market order's answer): read
+			// the order once for its real average and size (wiki bug #83).
+			if cur.AveragePrice == 0 || cur.FilledQty == 0 {
+				if last, err := v.GetOrder(context.WithoutCancel(ctx), t.Venue, t.Symbol, entry.ID); err == nil && last != nil && last.Status == types.OrderStatusFilled {
+					cur = last
+				}
+			}
 			q := cur.FilledQty
 			if q == 0 {
 				q = cur.Quantity

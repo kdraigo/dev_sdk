@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kdraigo/dev_sdk/orderexec"
 	"github.com/kdraigo/dev_sdk/orderplan"
 	"github.com/kdraigo/dev_sdk/signing"
 	"github.com/stretchr/testify/assert"
@@ -184,4 +186,34 @@ func TestHandleBuild_ActionProposes(t *testing.T) {
 	assert.Equal(t, "rq-c", in.Request, "the proposal names the request it answers")
 	assert.Equal(t, KindMoveStop, in.Kind)
 	assert.Empty(t, x.placed, "a proposal places nothing")
+}
+
+// A venue is prepared once per symbol and reused until it is old (wiki bug #84).
+func TestCachedVenues(t *testing.T) {
+	n := 0
+	x := &exchange{mark: 65000}
+	f := Cached(func(context.Context, string) (orderexec.Venue, error) {
+		n++
+		if n == 2 {
+			return nil, errors.New("timeout")
+		}
+		return x, nil
+	}, time.Hour)
+	for range 3 {
+		v, err := f(context.Background(), "BTCUSDT")
+		require.NoError(t, err)
+		assert.Same(t, x, v)
+	}
+	_, _ = f(context.Background(), "btc/usdt")
+	assert.Equal(t, 1, n, "the same symbol, however written, is prepared once")
+	_, err := f(context.Background(), "ETHUSDT")
+	assert.Error(t, err, "a failed preparation")
+	_, err = f(context.Background(), "ETHUSDT")
+	require.NoError(t, err, "is tried again")
+	assert.Equal(t, 3, n)
+
+	short := Cached(func(context.Context, string) (orderexec.Venue, error) { n++; return x, nil }, 0)
+	_, _ = short(context.Background(), "BTCUSDT")
+	_, _ = short(context.Background(), "BTCUSDT")
+	assert.Equal(t, 5, n, "an expired one is prepared again")
 }
