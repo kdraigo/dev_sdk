@@ -103,6 +103,12 @@ type Options struct {
 	Poll time.Duration
 	// Reason annotates the orders for live_trades (never sent to the venue).
 	Reason map[string]any
+	// Backstop lets a venue that holds no stop on an order (Binance) take a
+	// limit entry: it rests beside a reduce-only stop for its whole size,
+	// which the venue accepts before a position exists and which can never
+	// open one. The target is the caller's to place at the fill (the order
+	// manager follows it); only an always-on caller should set this.
+	Backstop bool
 }
 
 // The defaults of Options.
@@ -153,10 +159,14 @@ func Open(ctx context.Context, v Venue, t orderplan.Ticket, o Options) (*Result,
 	}
 	limit := t.EntryType == orderplan.AtLimit
 	var pl ProtectedLimitPlacer
+	backstop := false
 	if limit {
 		var ok bool
 		if pl, ok = v.(ProtectedLimitPlacer); !ok {
-			return nil, ErrLimitEntry
+			if !o.Backstop {
+				return nil, ErrLimitEntry
+			}
+			backstop = true
 		}
 		if t.Entry <= 0 {
 			return nil, errors.New("the ticket is incomplete: a limit entry without its price; nothing placed")
@@ -169,7 +179,10 @@ func Open(ctx context.Context, v Venue, t orderplan.Ticket, o Options) (*Result,
 	if t.Qty <= 0 || t.Leverage <= 0 || (!t.Manual && (t.Stop <= 0 || t.Target <= 0)) {
 		return nil, errors.New("the ticket is incomplete: nothing placed")
 	}
-	if limit && (t.Stop <= 0 || t.Target <= 0) {
+	if limit && t.Stop <= 0 {
+		return nil, errors.New("a limit entry needs its stop: nothing placed")
+	}
+	if limit && !backstop && t.Target <= 0 {
 		return nil, errors.New("a limit entry needs both its stop and its target for now: nothing placed")
 	}
 	if o.FillWait <= 0 {
@@ -188,6 +201,9 @@ func Open(ctx context.Context, v Venue, t orderplan.Ticket, o Options) (*Result,
 		return res, fmt.Errorf("leverage %gx on %s: %w; nothing placed", t.Leverage, t.Symbol, err)
 	}
 
+	if backstop {
+		return openBackstopped(ctx, v, t, open, exit, o, res)
+	}
 	if limit {
 		order, err := pl.PlaceProtectedLimit(ctx, &types.OrderRequest{
 			Symbol: t.Symbol, Exchange: t.Venue, Side: open, Type: types.OrderTypeLimit, Price: t.Entry, Quantity: t.Qty, Reason: o.Reason,
@@ -230,6 +246,49 @@ func Open(ctx context.Context, v Venue, t orderplan.Ticket, o Options) (*Result,
 		res.Notes = append(res.Notes, err.Error())
 	}
 	return protect(ctx, v, t, exit, o, res)
+}
+
+// openBackstopped rests a limit entry beside a reduce-only stop for its whole
+// size (Options.Backstop). Without its stop the entry is taken back: a limit
+// that could fill unprotected is not left resting.
+func openBackstopped(ctx context.Context, v Venue, t orderplan.Ticket, open, exit types.OrderSide, o Options, res *Result) (*Result, error) {
+	entry, err := v.PlaceOrder(ctx, &types.OrderRequest{
+		Symbol: t.Symbol, Exchange: t.Venue, Side: open, Type: types.OrderTypeLimit, Price: t.Entry, Quantity: t.Qty, Reason: o.Reason,
+	})
+	if err != nil {
+		return res, fmt.Errorf("limit entry: %w; nothing placed", err)
+	}
+	res.EntryID = entry.ID
+	res.Filled, res.AvgPrice = entry.FilledQty, entry.AveragePrice
+	// The backstop is not given up because the caller went away.
+	ctx = context.WithoutCancel(ctx)
+	stop, err := v.PlaceOrder(ctx, &types.OrderRequest{
+		Symbol: t.Symbol, Exchange: t.Venue, Side: exit, Type: types.OrderTypeStopLoss, StopPrice: t.Stop, Quantity: t.Qty, ReduceOnly: true, Reason: o.Reason,
+	})
+	if err == nil && stop != nil {
+		res.StopID = stop.ID
+		res.Protected = true
+		note := fmt.Sprintf("rests at %g with its stop (%g) already on the exchange", t.Entry, t.Stop)
+		if t.Target > 0 {
+			note += fmt.Sprintf("; the target (%g) is placed when it fills", t.Target)
+		}
+		res.Notes = append(res.Notes, note)
+		return res, nil
+	}
+	if err == nil {
+		err = errors.New("the venue answered without the stop")
+	}
+	cerr := v.CancelOrder(ctx, t.Venue, t.Symbol, entry.ID)
+	if size, _, perr := positionOn(ctx, v, t.Venue, t.Symbol); perr == nil && size > 0 {
+		// It filled before it could be taken back: close what filled.
+		res.Filled = size
+		return flatten(ctx, v, t, exit, o, res, "the backstop stop", err)
+	}
+	if cerr != nil && !errors.Is(cerr, types.ErrOrderClosed) {
+		return res, fmt.Errorf("%w: the backstop stop failed (%v) and the resting entry %s could not be cancelled (%v): cancel it on the exchange now", ErrUnprotected, err, entry.ID, cerr)
+	}
+	res.Notes = append(res.Notes, "the limit entry was taken back")
+	return res, fmt.Errorf("the backstop stop could not be placed (%v), so the limit entry was taken back: nothing rests", err)
 }
 
 // waitFill reads the entry until it fills or FillWait passes; then the rest

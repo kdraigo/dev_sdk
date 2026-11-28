@@ -111,6 +111,9 @@ type Executor struct {
 	// manager: an order manager (AsManager), named name.
 	manager bool
 	name    string
+	// plans: the resting limit entries this order manager follows (nil:
+	// none, and no limit entry where the venue holds no stop on an order).
+	plans *PlanBook
 
 	place sync.Mutex // one placement at a time: each re-reads the account
 
@@ -384,8 +387,8 @@ func (e *Executor) Propose(ctx context.Context, in ProposeInput) (*Proposal, *or
 	if in.EntryType != orderplan.AtMarket && in.EntryType != orderplan.AtLimit {
 		return nil, nil, errors.New("entry_type: market or limit, as the user chose for this order (ask them if they did not say)")
 	}
-	if in.EntryType == orderplan.AtLimit && e.cfg.Venue != "bybit_futures" {
-		return nil, nil, fmt.Errorf("a limit entry is placed on Bybit only for now (its stop and target must rest on the exchange before the fill); on %s, enter at market", e.cfg.Venue)
+	if in.EntryType == orderplan.AtLimit && !e.takesLimits() {
+		return nil, nil, errors.New(e.limitRefusal())
 	}
 	venue, pair := in.Venue, in.Pair
 	if venue == "" || pair == "" {
@@ -487,8 +490,8 @@ func (e *Executor) build(ctx context.Context, r BuildRequest) (string, requestDo
 	if p.EntryType != orderplan.AtMarket && p.EntryType != orderplan.AtLimit {
 		return RequestRefused, requestDoc{Error: "entry_type: market or limit, as the user chose for this order"}
 	}
-	if p.EntryType == orderplan.AtLimit && e.cfg.Venue != "bybit_futures" {
-		return RequestRefused, requestDoc{Error: fmt.Sprintf("a limit entry is placed on Bybit only for now (its stop and target must rest on the exchange before the fill); on %s, enter at market", e.cfg.Venue)}
+	if p.EntryType == orderplan.AtLimit && !e.takesLimits() {
+		return RequestRefused, requestDoc{Error: e.limitRefusal()}
 	}
 	if p.Venue != e.cfg.Venue {
 		return RequestRefused, requestDoc{Error: fmt.Sprintf("the drawing is on a %s chart, and this order manager trades %s", p.Venue, e.cfg.Venue)}
@@ -565,6 +568,14 @@ func (e *Executor) Run(ctx context.Context) {
 			e.runState(ctx)
 		}()
 		defer func() { <-stateDone }()
+	}
+	if e.plans != nil {
+		plansDone := make(chan struct{})
+		go func() {
+			defer close(plansDone)
+			e.runPlans(ctx)
+		}()
+		defer func() { <-plansDone }()
 	}
 	wait := time.Second
 	for ctx.Err() == nil {
@@ -696,7 +707,7 @@ func (e *Executor) placeConfirmed(ctx context.Context, p *Proposal) (string, res
 	if err := e.journal.StartedOpen(p.ID, t.Hash); err != nil {
 		return StatusFailed, resultDoc{Error: "not placed: the local journal could not be written (" + err.Error() + ")"}
 	}
-	res, err := orderexec.Open(ctx, v, t, orderexec.Options{Reason: map[string]any{"source": "ai-order", "proposal": p.ID}})
+	res, err := orderexec.Open(ctx, v, t, e.openOptions("ai-order", "proposal", p.ID))
 	if res != nil {
 		// The failsafe's closing order too: without it the live console kept
 		// a position the venue no longer held (bug #69).
@@ -705,6 +716,7 @@ func (e *Executor) placeConfirmed(ctx context.Context, p *Proposal) (string, res
 	if err != nil {
 		return StatusFailed, resultDoc{Result: res, Error: err.Error(), Unprotected: errors.Is(err, orderexec.ErrUnprotected)}
 	}
+	e.rest(p.ID, "ai-order", t, res)
 	return StatusPlaced, resultDoc{Result: res}
 }
 

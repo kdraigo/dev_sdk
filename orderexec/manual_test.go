@@ -99,3 +99,45 @@ func TestOpen_FillWithoutPriceIsReadBack(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 65010.0, res.AvgPrice)
 }
+
+// A limit entry on a venue that holds no stop on an order rests beside a
+// reduce-only stop for its whole size (Options.Backstop).
+func limitTicket() orderplan.Ticket {
+	tk := ticket(orderplan.Long)
+	tk.EntryType, tk.Entry = orderplan.AtLimit, 64500
+	return tk
+}
+
+func TestOpen_LimitWithBackstop(t *testing.T) {
+	resting := types.Order{ID: "e-1", Status: types.OrderStatusNew, Quantity: 0.01, Price: 64500}
+	v := &venue{entry: resting}
+	o := fast()
+	o.Backstop = true
+	res, err := Open(context.Background(), v, limitTicket(), o)
+	require.NoError(t, err)
+	assert.Equal(t, "e-1", res.EntryID)
+	assert.Equal(t, "sl-new", res.StopID)
+	assert.True(t, res.Protected, "protected from the fill on")
+	assert.Zero(t, res.Filled)
+	assert.Equal(t, []string{"leverage BTCUSDT 3", "entry BUY LIMIT 0.01 BTCUSDT", "stop SELL 0.01 @ 64000"}, v.calls)
+	assert.Contains(t, res.Notes[0], "the target (67000) is placed when it fills")
+
+	_, err = Open(context.Background(), &venue{entry: resting}, limitTicket(), fast())
+	assert.ErrorIs(t, err, ErrLimitEntry, "only a caller that follows the fill asks for a backstop")
+}
+
+func TestOpen_LimitBackstopFails(t *testing.T) {
+	resting := types.Order{ID: "e-1", Status: types.OrderStatusNew, Quantity: 0.01, Price: 64500}
+	v := &venue{entry: resting, stopErr: errors.New("rejected")}
+	o := fast()
+	o.Backstop = true
+	_, err := Open(context.Background(), v, limitTicket(), o)
+	assert.ErrorContains(t, err, "so the limit entry was taken back: nothing rests")
+	assert.Contains(t, v.calls, "cancel e-1", "the entry does not rest without its stop")
+
+	// It filled before it could be taken back: what filled is closed.
+	v = &venue{entry: resting, stopErr: errors.New("rejected"), positions: []*types.Position{{Symbol: "BTCUSDT", Side: "LONG", Size: 0.01}}, flatOnClose: true}
+	res, err := Open(context.Background(), v, limitTicket(), o)
+	assert.ErrorContains(t, err, "the backstop stop could not be placed")
+	assert.True(t, res.Flattened)
+}

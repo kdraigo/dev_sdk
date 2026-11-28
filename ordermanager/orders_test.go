@@ -33,6 +33,11 @@ type exchange struct {
 	open       []*types.Order
 	placed     []string
 	cancelled  []string
+	// orders: what GetOrder answers by id (unset: filled); targetErr fails
+	// the target orders.
+	orders    map[string]*types.Order
+	targetErr error
+	cancelErr error
 }
 
 func (x *exchange) PlaceOrder(_ context.Context, r *types.OrderRequest) (*types.Order, error) {
@@ -43,10 +48,16 @@ func (x *exchange) PlaceOrder(_ context.Context, r *types.OrderRequest) (*types.
 		return &types.Order{ID: "sl-new", Type: types.OrderTypeStopLoss, StopPrice: r.StopPrice, ReduceOnly: true}, nil
 	}
 	if r.Type == types.OrderTypeTakeProfitLimit {
+		if x.targetErr != nil {
+			return nil, x.targetErr
+		}
 		x.placed = append(x.placed, fmt.Sprintf("%s TARGET %g @ %g", r.Side, r.Quantity, r.Price))
 		return &types.Order{ID: "tp-new", Type: types.OrderTypeTakeProfitLimit, Price: r.Price, ReduceOnly: true}, nil
 	}
 	x.placed = append(x.placed, fmt.Sprintf("%s %s %g", r.Side, r.Type, r.Quantity))
+	if r.Type == types.OrderTypeLimit && !r.ReduceOnly {
+		return &types.Order{ID: fmt.Sprintf("lim-%d", len(x.placed)), Status: types.OrderStatusNew, Type: types.OrderTypeLimit, Quantity: r.Quantity, Price: r.Price}, nil
+	}
 	if r.ReduceOnly {
 		x.positions = nil // closed
 	}
@@ -55,10 +66,19 @@ func (x *exchange) PlaceOrder(_ context.Context, r *types.OrderRequest) (*types.
 func (x *exchange) CancelOrder(_ context.Context, _, _, id string) error {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	if x.cancelErr != nil {
+		return x.cancelErr
+	}
 	x.cancelled = append(x.cancelled, id)
 	return nil
 }
 func (x *exchange) GetOrder(_ context.Context, _, _, id string) (*types.Order, error) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if o, ok := x.orders[id]; ok {
+		cp := *o
+		return &cp, nil
+	}
 	return &types.Order{ID: id, Status: types.OrderStatusFilled}, nil
 }
 func (x *exchange) GetAccount(context.Context, string, string) (*types.Account, error) {
@@ -344,10 +364,10 @@ func TestPropose(t *testing.T) {
 	assert.Contains(t, err.Error(), "nothing was proposed")
 	assert.Len(t, srv.proposed, 1)
 
-	// Limits on Binance wait for a testnet answer.
+	// A limit on Binance needs the order manager, which follows the fill.
 	e.cfg.Venue = "binance_futures"
 	_, _, err = e.Propose(ctx, ProposeInput{DrawingID: "ai_1", EntryType: orderplan.AtLimit})
-	assert.ErrorContains(t, err, "a limit entry is placed on Bybit only for now")
+	assert.ErrorContains(t, err, "needs the order manager")
 }
 
 // A confirmed proposal is re-checked, placed, journalled and reported, once.

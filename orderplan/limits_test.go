@@ -124,6 +124,14 @@ func TestBuildManualStops(t *testing.T) {
 	tk = BuildManual(o, btc, acc, lim, true)
 	require.True(t, tk.OK, "a target is optional: %v", tk.Checks)
 	assert.Zero(t, tk.RewardRisk)
+
+	// A limit entry always comes with its stop.
+	o = manualLong()
+	o.EntryType, o.Entry, o.Stop = AtLimit, btc.Mark*0.99, 0
+	assert.Equal(t, []string{"stop"}, failed(BuildManual(o, btc, acc, lim, false)))
+	o.Stop = o.Entry * 0.98
+	tk = BuildManual(o, btc, acc, lim, false)
+	require.True(t, tk.OK, "%v", tk.Checks)
 }
 
 func TestBuildManualRefuses(t *testing.T) {

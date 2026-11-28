@@ -64,7 +64,7 @@ func TestHandleManual_Refuses(t *testing.T) {
 	r.Order.Venue, r.Order.EntryType, r.Order.Entry = "binance_futures", "limit", 64500
 	e.HandleManual(context.Background(), r)
 	assert.Equal(t, RequestRefused, srv.requests["rq-4"])
-	assert.Contains(t, srv.manualDocs["rq-4"].Error, "comes with the plan engine")
+	assert.Contains(t, srv.manualDocs["rq-4"].Error, "needs the order manager")
 	assert.Empty(t, x.placed, "nothing reached the exchange")
 }
 

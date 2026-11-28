@@ -85,6 +85,8 @@ func BuildManual(o Manual, m Market, a Account, l Limits, requireStop bool) Tick
 	}
 	if requireStop {
 		c.add("stop", t.Stop > 0, "a stop comes with every order (your order manager requires one)")
+	} else if o.EntryType == AtLimit {
+		c.add("stop", t.Stop > 0, "a limit entry comes with its stop, on the exchange before the fill")
 	}
 	if t.Stop > 0 {
 		if long {

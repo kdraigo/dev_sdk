@@ -137,8 +137,8 @@ func (e *Executor) placeManual(ctx context.Context, r ManualRequest) (string, ma
 	if o.Venue != e.cfg.Venue {
 		return RequestRefused, manualDoc{Error: fmt.Sprintf("this order manager trades %s, not %s", e.cfg.Venue, o.Venue)}
 	}
-	if o.EntryType == string(orderplan.AtLimit) && e.cfg.Venue != "bybit_futures" {
-		return RequestRefused, manualDoc{Error: fmt.Sprintf("a limit entry on %s comes with the plan engine (its stop and target placed at the fill): enter at market for now", e.cfg.Venue)}
+	if o.EntryType == string(orderplan.AtLimit) && !e.takesLimits() {
+		return RequestRefused, manualDoc{Error: e.limitRefusal()}
 	}
 	v, err := e.venues(ctx, pair)
 	if err != nil {
@@ -164,13 +164,14 @@ func (e *Executor) placeManual(ctx context.Context, r ManualRequest) (string, ma
 	if err := e.journal.StartedOpen(r.Request, t.Hash); err != nil {
 		return RequestFailed, manualDoc{Ticket: &t, Error: "not placed: the local journal could not be written (" + err.Error() + ")"}
 	}
-	res, err := orderexec.Open(ctx, v, t, orderexec.Options{Reason: map[string]any{"source": "manual", "request": r.Request}})
+	res, err := orderexec.Open(ctx, v, t, e.openOptions("manual", "request", r.Request))
 	if res != nil {
 		e.track(ctx, v, t.Venue, t.Symbol, res.EntryID, res.StopID, res.TargetID, res.CloseID)
 	}
 	if err != nil {
 		return RequestFailed, manualDoc{Ticket: &t, Result: res, Error: err.Error(), Unprotected: errors.Is(err, orderexec.ErrUnprotected)}
 	}
+	e.rest(r.Request, "manual", t, res)
 	return RequestPlaced, manualDoc{Ticket: &t, Result: res}
 }
 
@@ -236,7 +237,25 @@ type ManagerState struct {
 	Equity      float64         `json:"equity"`
 	Positions   []PositionState `json:"positions"`
 	OpenOrders  []OrderState    `json:"open_orders"`
-	At          time.Time       `json:"at"`
+	// Resting is the limit entries this manager follows: each places its
+	// target at the fill (its stop rests already), and is cancelled at
+	// Expires.
+	Resting []RestingState `json:"resting,omitempty"`
+	At      time.Time      `json:"at"`
+}
+
+// RestingState is one limit entry the manager follows.
+type RestingState struct {
+	ID      string    `json:"id"`
+	Symbol  string    `json:"symbol"`
+	Side    string    `json:"side"` // long or short
+	EntryID string    `json:"entry_id"`
+	StopID  string    `json:"stop_id,omitempty"`
+	Qty     float64   `json:"qty"`
+	Entry   float64   `json:"entry"`
+	Stop    float64   `json:"stop"`
+	Target  float64   `json:"target,omitempty"`
+	Expires time.Time `json:"expires"`
 }
 
 // PositionState is one open position.
@@ -302,6 +321,13 @@ func (e *Executor) State(ctx context.Context) (ManagerState, error) {
 	if c := e.live(); c != nil {
 		for _, sym := range c.Symbols() {
 			symbols[sym] = true
+		}
+	}
+	if e.plans != nil {
+		for _, p := range e.plans.List() {
+			symbols[symbolKey(p.Symbol)] = true
+			s.Resting = append(s.Resting, RestingState{ID: p.ID, Symbol: symbolKey(p.Symbol), Side: string(p.Side), EntryID: p.EntryID, StopID: p.StopID,
+				Qty: p.Qty, Entry: p.Entry, Stop: p.Stop, Target: p.Target, Expires: p.Expires})
 		}
 	}
 	unrealized := 0.0
