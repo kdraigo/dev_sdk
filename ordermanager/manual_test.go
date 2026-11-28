@@ -114,7 +114,7 @@ func TestState(t *testing.T) {
 	require.Len(t, s.Positions, 1)
 	p := s.Positions[0]
 	assert.Equal(t, PositionState{Symbol: "BTCUSDT", Side: "long", Qty: 0.01, Entry: 64000, Mark: 65000, Unrealized: 10, Liquidation: 43000,
-		Stop: 63000, StopID: "sl-1", Target: 67000, TargetID: "tp-1"}, p, "the stop and target read from the resting orders")
+		Stop: 63000, StopID: "sl-1", Target: 67000, TargetID: "tp-1", Targets: []TargetState{{ID: "tp-1", Price: 67000}}}, p, "the stop and target read from the resting orders")
 	assert.Len(t, s.OpenOrders, 2)
 
 	e.ReportState(context.Background())

@@ -21,6 +21,10 @@ type Manual struct {
 	Stop      float64 // 0 = no stop: refused when a stop is required
 	Target    float64 // 0 = no target
 	Leverage  float64 // 0 = Limits.Leverage
+	// Targets, when two or more, replace Target: each takes its part of the
+	// position. StopToEntry moves the stop to the entry after the first.
+	Targets     []TargetLeg
+	StopToEntry bool
 }
 
 // BuildManual checks an order placed by hand and gives its ticket, marked
@@ -83,6 +87,9 @@ func BuildManual(o Manual, m Market, a Account, l Limits, requireStop bool) Tick
 	if o.Target > 0 {
 		t.Target = nearest(o.Target, m.TickSize)
 	}
+	if len(o.Targets) > 0 && !checkTargets(c, &t, o.Targets, o.StopToEntry, m) {
+		return t.finish(c)
+	}
 	if requireStop {
 		c.add("stop", t.Stop > 0, "a stop comes with every order (your order manager requires one)")
 	} else if o.EntryType == AtLimit {
@@ -104,6 +111,7 @@ func BuildManual(o Manual, m Market, a Account, l Limits, requireStop bool) Tick
 			c.add("target side", t.Target < t.Price && t.Target < m.Mark, fmt.Sprintf("the target %s is below the entry %s and the price now", px(t.Target, m), px(t.Price, m)))
 		}
 	}
+	targetSides(c, &t, m)
 	if !c.ok() {
 		return t.finish(c)
 	}
@@ -119,6 +127,7 @@ func BuildManual(o Manual, m Market, a Account, l Limits, requireStop bool) Tick
 	if t.Target > 0 {
 		t.Reward = t.Qty * math.Abs(t.Target-t.Price)
 	}
+	sizeTargets(c, &t, m)
 	if t.Risk > 0 && t.Reward > 0 {
 		t.RewardRisk = t.Reward / t.Risk
 	}

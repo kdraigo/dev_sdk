@@ -38,6 +38,10 @@ type ManualOrder struct {
 	Stop      float64 `json:"stop,omitempty"`
 	Target    float64 `json:"target,omitempty"`
 	Leverage  float64 `json:"leverage,omitempty"`
+	// Targets, two or more, replace Target: each takes its part of the
+	// position. StopToEntry moves the stop to the entry after the first.
+	Targets     []orderplan.TargetLeg `json:"targets,omitempty"`
+	StopToEntry bool                  `json:"stop_to_entry,omitempty"`
 }
 
 // ActNowRequest is an "action" event: the user's own close, cancel, or move of
@@ -140,6 +144,9 @@ func (e *Executor) placeManual(ctx context.Context, r ManualRequest) (string, ma
 	if o.EntryType == string(orderplan.AtLimit) && !e.takesLimits() {
 		return RequestRefused, manualDoc{Error: e.limitRefusal()}
 	}
+	if msg := e.targetsRefusal(len(o.Targets)); msg != "" {
+		return RequestRefused, manualDoc{Error: msg}
+	}
 	v, err := e.venues(ctx, pair)
 	if err != nil {
 		return RequestFailed, manualDoc{Error: fmt.Sprintf("%s: %v", e.cfg.Venue, err)}
@@ -153,7 +160,7 @@ func (e *Executor) placeManual(ctx context.Context, r ManualRequest) (string, ma
 	}
 	t := orderplan.BuildManual(orderplan.Manual{
 		Venue: o.Venue, Symbol: pair, Side: orderplan.Side(o.Side), EntryType: orderplan.EntryType(o.EntryType),
-		Entry: o.Entry, Qty: o.Qty, Stop: o.Stop, Target: o.Target, Leverage: o.Leverage,
+		Entry: o.Entry, Qty: o.Qty, Stop: o.Stop, Target: o.Target, Leverage: o.Leverage, Targets: o.Targets, StopToEntry: o.StopToEntry,
 	}, m, a, e.cfg.Limits.Plan(), e.cfg.StopRequired())
 	if !t.OK {
 		return RequestRefused, manualDoc{Ticket: &t, Error: "the order did not pass its checks, so nothing was placed:\n" + failedChecks(t.Checks)}
@@ -166,7 +173,7 @@ func (e *Executor) placeManual(ctx context.Context, r ManualRequest) (string, ma
 	}
 	res, err := orderexec.Open(ctx, v, t, e.openOptions("manual", "request", r.Request))
 	if res != nil {
-		e.track(ctx, v, t.Venue, t.Symbol, res.EntryID, res.StopID, res.TargetID, res.CloseID)
+		e.track(ctx, v, t.Venue, t.Symbol, append([]string{res.EntryID, res.StopID, res.TargetID, res.CloseID}, res.TargetIDs...)...)
 	}
 	if err != nil {
 		return RequestFailed, manualDoc{Ticket: &t, Result: res, Error: err.Error(), Unprotected: errors.Is(err, orderexec.ErrUnprotected)}
@@ -246,16 +253,18 @@ type ManagerState struct {
 
 // RestingState is one limit entry the manager follows.
 type RestingState struct {
-	ID      string    `json:"id"`
-	Symbol  string    `json:"symbol"`
-	Side    string    `json:"side"` // long or short
-	EntryID string    `json:"entry_id"`
-	StopID  string    `json:"stop_id,omitempty"`
-	Qty     float64   `json:"qty"`
-	Entry   float64   `json:"entry"`
-	Stop    float64   `json:"stop"`
-	Target  float64   `json:"target,omitempty"`
-	Expires time.Time `json:"expires"`
+	ID      string  `json:"id"`
+	Symbol  string  `json:"symbol"`
+	Side    string  `json:"side"` // long or short
+	EntryID string  `json:"entry_id"`
+	StopID  string  `json:"stop_id,omitempty"`
+	Qty     float64 `json:"qty"`
+	Entry   float64 `json:"entry"`
+	Stop    float64 `json:"stop"`
+	Target  float64 `json:"target,omitempty"`
+	// Targets are several targets, placed at the fill.
+	Targets []orderplan.TargetLeg `json:"targets,omitempty"`
+	Expires time.Time             `json:"expires"`
 }
 
 // PositionState is one open position.
@@ -270,8 +279,25 @@ type PositionState struct {
 	Liquidation float64 `json:"liquidation,omitempty"`
 	Stop        float64 `json:"stop,omitempty"`
 	StopID      string  `json:"stop_id,omitempty"`
-	Target      float64 `json:"target,omitempty"`
-	TargetID    string  `json:"target_id,omitempty"`
+	// Target is the nearest target; Targets are all that rest, nearest
+	// first.
+	Target   float64       `json:"target,omitempty"`
+	TargetID string        `json:"target_id,omitempty"`
+	Targets  []TargetState `json:"targets,omitempty"`
+	// Followed by the manager (a plan): how many of its targets filled, and
+	// whether the stop moves to the entry after the first (and moved).
+	Followed     bool `json:"followed,omitempty"`
+	TargetsDone  int  `json:"targets_done,omitempty"`
+	TargetsTotal int  `json:"targets_total,omitempty"`
+	StopToEntry  bool `json:"stop_to_entry,omitempty"`
+	StopMoved    bool `json:"stop_moved,omitempty"`
+}
+
+// TargetState is one resting target of a position.
+type TargetState struct {
+	ID    string  `json:"id"`
+	Price float64 `json:"price"`
+	Qty   float64 `json:"qty"`
 }
 
 // OrderState is one resting order.
@@ -323,11 +349,17 @@ func (e *Executor) State(ctx context.Context) (ManagerState, error) {
 			symbols[sym] = true
 		}
 	}
+	open := map[string]TradePlan{}
 	if e.plans != nil {
 		for _, p := range e.plans.List() {
-			symbols[symbolKey(p.Symbol)] = true
-			s.Resting = append(s.Resting, RestingState{ID: p.ID, Symbol: symbolKey(p.Symbol), Side: string(p.Side), EntryID: p.EntryID, StopID: p.StopID,
-				Qty: p.Qty, Entry: p.Entry, Stop: p.Stop, Target: p.Target, Expires: p.Expires})
+			sym := symbolKey(p.Symbol)
+			symbols[sym] = true
+			if p.Phase == PhaseOpen {
+				open[sym] = p
+				continue
+			}
+			s.Resting = append(s.Resting, RestingState{ID: p.ID, Symbol: sym, Side: string(p.Side), EntryID: p.EntryID, StopID: p.StopID,
+				Qty: p.Qty, Entry: p.Entry, Stop: p.Stop, Target: p.Target, Targets: p.Targets, Expires: p.Expires})
 		}
 	}
 	unrealized := 0.0
@@ -337,10 +369,14 @@ func (e *Executor) State(ctx context.Context) (ManagerState, error) {
 		}
 		sym := symbolKey(p.Symbol)
 		symbols[sym] = true
-		s.Positions = append(s.Positions, PositionState{
+		ps := PositionState{
 			Symbol: sym, Side: strings.ToLower(p.Side), Qty: p.Size, Entry: p.EntryPrice, Mark: p.MarkPrice,
 			Unrealized: p.UnrealizedPnL, Leverage: p.Leverage, Liquidation: p.LiquidationPrice,
-		})
+		}
+		if pl, ok := open[sym]; ok {
+			ps.Followed, ps.TargetsDone, ps.TargetsTotal, ps.StopToEntry, ps.StopMoved = true, len(pl.Done), len(pl.legs()), pl.StopToEntry, pl.StopMoved
+		}
+		s.Positions = append(s.Positions, ps)
 		unrealized += p.UnrealizedPnL
 	}
 	s.Equity = s.Wallet + unrealized
@@ -372,9 +408,22 @@ func (e *Executor) State(ctx context.Context) (ManagerState, error) {
 				case types.OrderTypeStopLoss, types.OrderTypeStopLossLimit:
 					s.Positions[i].Stop, s.Positions[i].StopID = o.StopPrice, o.ID
 				case types.OrderTypeTakeProfitLimit, types.OrderTypeLimit:
-					s.Positions[i].Target, s.Positions[i].TargetID = o.Price, o.ID
+					s.Positions[i].Targets = append(s.Positions[i].Targets, TargetState{ID: o.ID, Price: o.Price, Qty: o.Quantity - o.FilledQty})
 				}
 			}
+		}
+	}
+	for i := range s.Positions {
+		p := &s.Positions[i]
+		long := p.Side == "long"
+		sort.Slice(p.Targets, func(a, b int) bool {
+			if long {
+				return p.Targets[a].Price < p.Targets[b].Price
+			}
+			return p.Targets[a].Price > p.Targets[b].Price
+		})
+		if len(p.Targets) > 0 {
+			p.Target, p.TargetID = p.Targets[0].Price, p.Targets[0].ID
 		}
 	}
 	sortState(&s)

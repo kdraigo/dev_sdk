@@ -38,6 +38,8 @@ type exchange struct {
 	orders    map[string]*types.Order
 	targetErr error
 	cancelErr error
+	// numbered: stops and targets get ids of their own (sl-2, tp-3, …).
+	numbered bool
 }
 
 func (x *exchange) PlaceOrder(_ context.Context, r *types.OrderRequest) (*types.Order, error) {
@@ -45,14 +47,22 @@ func (x *exchange) PlaceOrder(_ context.Context, r *types.OrderRequest) (*types.
 	defer x.mu.Unlock()
 	if r.Type == types.OrderTypeStopLoss {
 		x.placed = append(x.placed, fmt.Sprintf("%s STOP %g @ %g", r.Side, r.Quantity, r.StopPrice))
-		return &types.Order{ID: "sl-new", Type: types.OrderTypeStopLoss, StopPrice: r.StopPrice, ReduceOnly: true}, nil
+		id := "sl-new"
+		if x.numbered {
+			id = fmt.Sprintf("sl-%d", len(x.placed))
+		}
+		return &types.Order{ID: id, Type: types.OrderTypeStopLoss, StopPrice: r.StopPrice, Quantity: r.Quantity, ReduceOnly: true}, nil
 	}
 	if r.Type == types.OrderTypeTakeProfitLimit {
 		if x.targetErr != nil {
 			return nil, x.targetErr
 		}
 		x.placed = append(x.placed, fmt.Sprintf("%s TARGET %g @ %g", r.Side, r.Quantity, r.Price))
-		return &types.Order{ID: "tp-new", Type: types.OrderTypeTakeProfitLimit, Price: r.Price, ReduceOnly: true}, nil
+		id := "tp-new"
+		if x.numbered {
+			id = fmt.Sprintf("tp-%d", len(x.placed))
+		}
+		return &types.Order{ID: id, Type: types.OrderTypeTakeProfitLimit, Price: r.Price, Quantity: r.Quantity, ReduceOnly: true}, nil
 	}
 	x.placed = append(x.placed, fmt.Sprintf("%s %s %g", r.Side, r.Type, r.Quantity))
 	if r.Type == types.OrderTypeLimit && !r.ReduceOnly {

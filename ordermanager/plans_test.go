@@ -40,7 +40,7 @@ func (x *exchange) answer(id string, o types.Order) {
 	x.orders[id] = &o
 }
 
-func restLimit(t *testing.T, e *Executor, srv *server, x *exchange, book *PlanBook) RestingPlan {
+func restLimit(t *testing.T, e *Executor, srv *server, x *exchange, book *PlanBook) TradePlan {
 	t.Helper()
 	e.HandleManual(context.Background(), limitLong("rq-l1"))
 	require.Equal(t, RequestPlaced, srv.requests["rq-l1"], srv.manualDocs["rq-l1"].Error)
@@ -75,7 +75,7 @@ func TestLimit_RestsWithItsStop(t *testing.T) {
 
 	reopened, err := OpenPlanBook(book.path)
 	require.NoError(t, err)
-	assert.Equal(t, []RestingPlan{p}, reopened.List(), "kept across a restart")
+	assert.Equal(t, []TradePlan{p}, reopened.List(), "kept across a restart")
 
 	// Still resting: nothing is done.
 	x.answer(p.EntryID, types.Order{Status: types.OrderStatusNew, Quantity: 0.01})
@@ -91,9 +91,14 @@ func TestLimit_FillPlacesTheTarget(t *testing.T) {
 	x.holds(0.01)
 	e.FollowPlans(context.Background())
 	assert.Equal(t, "SELL TARGET 0.01 @ 67000", x.placed[len(x.placed)-1])
-	assert.Empty(t, book.List(), "followed to the end")
 	assert.Empty(t, x.cancelled, "the stop stays: it protects the position")
+	plans := book.List()
+	require.Len(t, plans, 1, "the position is followed from now on")
+	assert.Equal(t, PhaseOpen, plans[0].Phase)
+	assert.Equal(t, []string{"tp-new"}, plans[0].TargetIDs)
+	assert.Equal(t, 0.01, plans[0].Filled)
 
+	x.answer("tp-new", types.Order{Status: types.OrderStatusNew})
 	e.FollowPlans(context.Background())
 	assert.Len(t, x.placed, 3, "the target is placed once")
 }
@@ -110,7 +115,9 @@ func TestLimit_TargetRetried(t *testing.T) {
 	x.targetErr = nil
 	e.FollowPlans(context.Background())
 	assert.Equal(t, "SELL TARGET 0.01 @ 67000", x.placed[len(x.placed)-1])
-	assert.Empty(t, book.List())
+	require.Len(t, book.List(), 1)
+	assert.Equal(t, []string{"tp-new"}, book.List()[0].TargetIDs, "placed on the next round")
+	assert.Zero(t, book.List()[0].Tries)
 }
 
 func TestLimit_EndsUnfilled(t *testing.T) {
@@ -131,7 +138,8 @@ func TestLimit_PartlyFilledThenCancelled(t *testing.T) {
 	e.FollowPlans(context.Background())
 	assert.Equal(t, "SELL TARGET 0.004 @ 67000", x.placed[len(x.placed)-1], "the target for what filled")
 	assert.Empty(t, x.cancelled, "the stop protects what filled")
-	assert.Empty(t, book.List())
+	require.Len(t, book.List(), 1)
+	assert.Equal(t, 0.004, book.List()[0].Filled)
 }
 
 func TestLimit_Expires(t *testing.T) {

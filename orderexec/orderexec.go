@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -124,6 +125,9 @@ type Result struct {
 	AvgPrice float64 `json:"avg_price,omitempty"`
 	StopID   string  `json:"stop_id,omitempty"`
 	TargetID string  `json:"target_id,omitempty"`
+	// TargetIDs are several targets' orders, one per leg ("" where a leg was
+	// not placed: its part rests on the stop alone until it is).
+	TargetIDs []string `json:"target_ids,omitempty"`
 	// Protected: the stop and target rest on the venue for the filled size.
 	Protected bool `json:"protected"`
 	// Flattened: protection failed and the position was closed at market,
@@ -269,7 +273,14 @@ func openBackstopped(ctx context.Context, v Venue, t orderplan.Ticket, open, exi
 		res.StopID = stop.ID
 		res.Protected = true
 		note := fmt.Sprintf("rests at %g with its stop (%g) already on the exchange", t.Entry, t.Stop)
-		if t.Target > 0 {
+		switch {
+		case len(t.Targets) >= 2:
+			prices := make([]string, len(t.Targets))
+			for i, l := range t.Targets {
+				prices[i] = strconv.FormatFloat(l.Price, 'f', -1, 64)
+			}
+			note += fmt.Sprintf("; the targets (%s) are placed when it fills", strings.Join(prices, ", "))
+		case t.Target > 0:
 			note += fmt.Sprintf("; the target (%g) is placed when it fills", t.Target)
 		}
 		res.Notes = append(res.Notes, note)
@@ -362,6 +373,9 @@ func waitOrder(ctx context.Context, v Venue, venue, symbol string, qty float64, 
 func protect(ctx context.Context, v Venue, t orderplan.Ticket, exit types.OrderSide, o Options, res *Result) (*Result, error) {
 	// Protection is not given up because the caller went away.
 	ctx = context.WithoutCancel(ctx)
+	if len(t.Targets) >= 2 {
+		return protectLegs(ctx, v, t, exit, o, res)
+	}
 	if t.Manual && (t.Stop <= 0 || t.Target <= 0) {
 		return protectPartly(ctx, v, t, exit, o, res)
 	}
@@ -388,6 +402,61 @@ func protect(ctx context.Context, v Venue, t orderplan.Ticket, exit types.OrderS
 		err = errors.New("the venue answered without a stop leg")
 	}
 	return flatten(ctx, v, t, exit, o, res, "the stop and target", err)
+}
+
+// protectLegs places the stop for what filled, then each of several targets
+// for its part. A stop that cannot be placed closes the position; a target
+// that cannot is left to the caller to place again (the stop protects its
+// part meanwhile).
+func protectLegs(ctx context.Context, v Venue, t orderplan.Ticket, exit types.OrderSide, o Options, res *Result) (*Result, error) {
+	stop, err := v.PlaceOrder(ctx, &types.OrderRequest{
+		Symbol: t.Symbol, Exchange: t.Venue, Side: exit, Type: types.OrderTypeStopLoss, StopPrice: t.Stop, Quantity: res.Filled, ReduceOnly: true, Reason: o.Reason,
+	})
+	if err != nil || stop == nil {
+		if err == nil {
+			err = errors.New("the venue answered without the stop")
+		}
+		return flatten(ctx, v, t, exit, o, res, "the stop", err)
+	}
+	res.StopID, res.Protected = stop.ID, true
+	ids, failed := PlaceTargets(ctx, v, t.Venue, t.Symbol, exit, t.Targets, make([]string, len(t.Targets)), res.Filled, t.StepSize, o.Reason)
+	res.TargetIDs = ids
+	if failed != nil {
+		res.Notes = append(res.Notes, failed.Error())
+	}
+	return res, nil
+}
+
+// PlaceTargets places, for a position of qty, each of several targets not
+// placed yet (ids[i] empty), for its part (orderplan.SplitQty). It gives the
+// ids, the placed ones filled in, and what failed.
+func PlaceTargets(ctx context.Context, v Venue, venue, symbol string, exit types.OrderSide, legs []orderplan.TargetLeg, ids []string, qty, step float64, reason map[string]any) ([]string, error) {
+	out := append([]string(nil), ids...)
+	for len(out) < len(legs) {
+		out = append(out, "")
+	}
+	qtys := orderplan.SplitQty(legs, qty, step)
+	var failed []string
+	for i, l := range legs {
+		if out[i] != "" || qtys[i] <= 0 {
+			continue
+		}
+		ord, err := v.PlaceOrder(ctx, &types.OrderRequest{
+			Symbol: symbol, Exchange: venue, Side: exit, Type: types.OrderTypeTakeProfitLimit, Price: l.Price, Quantity: qtys[i], ReduceOnly: true, Reason: reason,
+		})
+		if err != nil || ord == nil {
+			if err == nil {
+				err = errors.New("no order in the answer")
+			}
+			failed = append(failed, fmt.Sprintf("target %d (%g at %g): %v", i+1, qtys[i], l.Price, err))
+			continue
+		}
+		out[i] = ord.ID
+	}
+	if len(failed) > 0 {
+		return out, fmt.Errorf("not placed yet, its part rests on the stop: %s", strings.Join(failed, "; "))
+	}
+	return out, nil
 }
 
 // protectPartly places what a manual ticket asked for when it lacks a leg: a

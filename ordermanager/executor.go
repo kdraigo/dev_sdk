@@ -711,7 +711,7 @@ func (e *Executor) placeConfirmed(ctx context.Context, p *Proposal) (string, res
 	if res != nil {
 		// The failsafe's closing order too: without it the live console kept
 		// a position the venue no longer held (bug #69).
-		e.track(ctx, v, t.Venue, t.Symbol, res.EntryID, res.StopID, res.TargetID, res.CloseID)
+		e.track(ctx, v, t.Venue, t.Symbol, append([]string{res.EntryID, res.StopID, res.TargetID, res.CloseID}, res.TargetIDs...)...)
 	}
 	if err != nil {
 		return StatusFailed, resultDoc{Result: res, Error: err.Error(), Unprotected: errors.Is(err, orderexec.ErrUnprotected)}

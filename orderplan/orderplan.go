@@ -193,6 +193,12 @@ type Ticket struct {
 	// Manual marks an order the user placed by hand (BuildManual): its stop
 	// or target may be 0, and no risk sized it.
 	Manual bool `json:"manual,omitempty"`
+
+	// Targets are several targets, each taking its part of the position
+	// (Target is then the last); none with one target. StopToEntry moves
+	// the stop to the entry once the first is taken.
+	Targets     []TargetLeg `json:"targets,omitempty"`
+	StopToEntry bool        `json:"stop_to_entry,omitempty"`
 }
 
 // Build sizes the plan and checks it. A ticket with OK false must not be
@@ -424,7 +430,7 @@ func Hash(t Ticket) string {
 		"v1", t.Venue, t.Symbol, string(t.Side), string(t.EntryType), fmtStep(t.Entry, t.TickSize),
 		fmtStep(t.Qty, t.StepSize), fmtStep(t.Stop, t.TickSize), fmtStep(t.Target, t.TickSize),
 		strconv.FormatFloat(t.Leverage, 'f', -1, 64), fmtStep(t.Mark, t.TickSize),
-	}, "|")
+	}, "|") + targetsHash(t)
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
 }
@@ -442,6 +448,16 @@ func VerifyShape(t Ticket) []Check {
 		c.add("shape", t.Stop < t.Price && t.Price < t.Target, "stop < entry < target")
 	} else {
 		c.add("shape", t.Target < t.Price && t.Price < t.Stop, "target < entry < stop")
+	}
+	if len(t.Targets) > 0 {
+		ok, sum := len(t.Targets) >= 2 && len(t.Targets) <= MaxTargets && t.Targets[len(t.Targets)-1].Price == t.Target, 0.0
+		for i, l := range t.Targets {
+			sum += l.Qty
+			if l.Qty <= 0 || (i > 0 && ((t.Side == Long && l.Price <= t.Targets[i-1].Price) || (t.Side == Short && l.Price >= t.Targets[i-1].Price))) {
+				ok = false
+			}
+		}
+		c.add("targets", ok && math.Abs(sum-t.Qty) <= t.StepSize/2, "the targets are in order away from the entry and their parts add up to the size")
 	}
 	c.add("checks", Passed(t.Checks), "every check passed when the ticket was built")
 	return c.list

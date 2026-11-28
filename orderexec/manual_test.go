@@ -141,3 +141,42 @@ func TestOpen_LimitBackstopFails(t *testing.T) {
 	assert.ErrorContains(t, err, "the backstop stop could not be placed")
 	assert.True(t, res.Flattened)
 }
+
+// Several targets: the stop for what filled, then each target for its part.
+func ladderTicket() orderplan.Ticket {
+	tk := ticket(orderplan.Long)
+	tk.StepSize = 0.001
+	tk.Targets = []orderplan.TargetLeg{{Price: 66000, Fraction: 0.5}, {Price: 66500, Fraction: 0.25}, {Price: 67000, Fraction: 0.25}}
+	return tk
+}
+
+func TestOpen_SeveralTargets(t *testing.T) {
+	v := &venue{entry: filled}
+	res, err := Open(context.Background(), v, ladderTicket(), fast())
+	require.NoError(t, err)
+	assert.True(t, res.Protected)
+	assert.Equal(t, "sl-new", res.StopID)
+	assert.Equal(t, []string{"tp-new", "tp-new", "tp-new"}, res.TargetIDs)
+	assert.Equal(t, []string{"leverage BTCUSDT 3", "entry BUY MARKET 0.01 BTCUSDT", "stop SELL 0.01 @ 64000",
+		"target SELL 0.005 @ 66000", "target SELL 0.002 @ 66500", "target SELL 0.003 @ 67000"}, v.calls)
+}
+
+// A target that fails leaves its part on the stop, for the caller to place
+// again; a stop that fails closes the position.
+func TestOpen_SeveralTargetsFailures(t *testing.T) {
+	v := &venue{entry: filled, targetErr: errors.New("timeout")}
+	res, err := Open(context.Background(), v, ladderTicket(), fast())
+	require.NoError(t, err, "the stop protects the whole position")
+	assert.True(t, res.Protected)
+	assert.Equal(t, []string{"", "", ""}, res.TargetIDs)
+	assert.Contains(t, res.Notes[len(res.Notes)-1], "target 1 (0.005 at 66000): timeout")
+
+	v = &venue{entry: filled, stopErr: errors.New("rejected")}
+	res, err = Open(context.Background(), v, ladderTicket(), fast())
+	assert.ErrorContains(t, err, "the stop could not be placed")
+	assert.True(t, res.Flattened)
+
+	ids, err := PlaceTargets(context.Background(), &venue{}, "binance_futures", "BTCUSDT", types.OrderSideSell, ladderTicket().Targets, []string{"tp-1", "", ""}, 0.003, 0.001, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"tp-1", "", "tp-new"}, ids, "placed only what was missing; a part of nothing is skipped")
+}
