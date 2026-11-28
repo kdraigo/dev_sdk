@@ -127,6 +127,8 @@ type Server interface {
 	// RequestResult answers a request from the stream (build): proposed,
 	// refused or failed, with what explains it.
 	RequestResult(ctx context.Context, id, executor, status string, result any) error
+	// ReportState sends an order manager's state for the Chart page.
+	ReportState(ctx context.Context, executor string, s ManagerState) error
 }
 
 // HTTPServer is Server over requests to research_service, signed with the
@@ -331,4 +333,9 @@ func (s HTTPServer) Events(ctx context.Context, executor string) (io.ReadCloser,
 func (s HTTPServer) RequestResult(ctx context.Context, id, executor, status string, result any) error {
 	return s.do(ctx, http.MethodPost, "/orders/requests/"+url.PathEscape(id)+"/result", nil,
 		map[string]any{"executor": executor, "status": status, "result": result}, nil)
+}
+
+// ReportState is POST /orders/managers/{id}/state.
+func (s HTTPServer) ReportState(ctx context.Context, executor string, st ManagerState) error {
+	return s.do(ctx, http.MethodPost, "/orders/managers/"+url.PathEscape(executor)+"/state", nil, st, nil)
 }

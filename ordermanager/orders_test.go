@@ -104,6 +104,10 @@ type server struct {
 	// requests: request id → the order manager's answer.
 	requests    map[string]string
 	requestDocs map[string]requestDoc
+	// manualDocs: the answers to the user's own orders; states: what was
+	// reported for the Chart page.
+	manualDocs map[string]manualDoc
+	states     []ManagerState
 }
 
 func newServer() *server {
@@ -173,7 +177,22 @@ func (s *server) RequestResult(_ context.Context, id, executor, status string, r
 		s.requestDocs = map[string]requestDoc{}
 	}
 	s.requests[id] = status
-	s.requestDocs[id] = result.(requestDoc)
+	switch d := result.(type) {
+	case requestDoc:
+		s.requestDocs[id] = d
+	case manualDoc:
+		if s.manualDocs == nil {
+			s.manualDocs = map[string]manualDoc{}
+		}
+		s.manualDocs[id] = d
+	}
+	return nil
+}
+
+func (s *server) ReportState(_ context.Context, executor string, st ManagerState) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.states = append(s.states, st)
 	return nil
 }
 

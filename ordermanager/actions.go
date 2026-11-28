@@ -2,6 +2,7 @@ package ordermanager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -36,10 +37,30 @@ func (r *ActionRefused) Error() string {
 // ProposeAction builds the action on the exchange's numbers now and, if it
 // passes, sends it to kdraigo for the user to confirm.
 func (e *Executor) ProposeAction(ctx context.Context, in ActionInput) (*Proposal, *orderplan.Action, error) {
+	_, a, err := e.actionFor(ctx, in)
+	if err != nil {
+		var refused *ActionRefused
+		if errors.As(err, &refused) {
+			return nil, &refused.Action, err
+		}
+		return nil, nil, err
+	}
+	p, err := e.server.Propose(ctx, ProposalInput{Venue: a.Venue, Pair: a.Symbol, Kind: in.Kind, Action: &a, Executor: e.id, AutoAllowed: e.cfg.AutoAllowed, Request: in.Request})
+	if err != nil {
+		return nil, &a, err
+	}
+	return p, &a, nil
+}
+
+// actionFor builds an action on what the account holds now, on the
+// exchange's numbers, and checks it: the venue it was built on, and the
+// action, or why not (an *ActionRefused when its checks failed).
+func (e *Executor) actionFor(ctx context.Context, in ActionInput) (orderexec.Venue, orderplan.Action, error) {
+	var none orderplan.Action
 	switch in.Kind {
 	case KindClose, KindCancel, KindMoveStop, KindMoveTarget:
 	default:
-		return nil, nil, fmt.Errorf("kind %q: close, cancel, move_stop or move_target", in.Kind)
+		return nil, none, fmt.Errorf("kind %q: close, cancel, move_stop or move_target", in.Kind)
 	}
 	venue, pair := in.Venue, strings.ToUpper(in.Pair)
 	if venue == "" {
@@ -48,33 +69,33 @@ func (e *Executor) ProposeAction(ctx context.Context, in ActionInput) (*Proposal
 	if pair == "" {
 		cv, cp, err := e.server.ChartMarket(ctx)
 		if err != nil {
-			return nil, nil, fmt.Errorf("name the pair, or share the chart on it: %w", err)
+			return nil, none, fmt.Errorf("name the pair, or share the chart on it: %w", err)
 		}
 		if cv != e.cfg.Venue {
-			return nil, nil, fmt.Errorf("the shared chart is on %s; orders from this computer are on %s: name the pair", cv, e.cfg.Venue)
+			return nil, none, fmt.Errorf("the shared chart is on %s; orders from this computer are on %s: name the pair", cv, e.cfg.Venue)
 		}
 		pair = cp
 	}
 	if venue != e.cfg.Venue {
-		return nil, nil, fmt.Errorf("orders from this computer are on %s (venue in %s), not %s", e.cfg.Venue, e.cfg.Path(), venue)
+		return nil, none, fmt.Errorf("orders from this computer are on %s (venue in %s), not %s", e.cfg.Venue, e.cfg.Path(), venue)
 	}
 	v, err := e.venues(ctx, pair)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", e.cfg.Venue, err)
+		return nil, none, fmt.Errorf("%s: %w", e.cfg.Venue, err)
 	}
 	m, _, err := orderexec.Snapshot(ctx, v, venue, pair, e.now())
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", e.cfg.Venue, err)
+		return nil, none, fmt.Errorf("%s: %w", e.cfg.Venue, err)
 	}
 	h, resting, _, err := orderexec.Holdings(ctx, v, venue, pair)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", e.cfg.Venue, err)
+		return nil, none, fmt.Errorf("%s: %w", e.cfg.Venue, err)
 	}
 
 	// AI orders act only on what they opened (D4).
 	mem, err := e.memory()
 	if err != nil {
-		return nil, nil, err
+		return nil, none, err
 	}
 	mine := func(what string) error {
 		if mem != nil && !mem.Owns(pair) {
@@ -86,52 +107,48 @@ func (e *Executor) ProposeAction(ctx context.Context, in ActionInput) (*Proposal
 	switch in.Kind {
 	case KindClose:
 		if h == nil {
-			return nil, nil, fmt.Errorf("no position is open on %s %s: nothing to close", venue, pair)
+			return nil, none, fmt.Errorf("no position is open on %s %s: nothing to close", venue, pair)
 		}
 		if err := mine("position"); err != nil {
-			return nil, nil, err
+			return nil, none, err
 		}
 		a = orderplan.BuildClose(venue, pair, *h, m)
 	case KindCancel:
 		r, err := pickResting(resting, in.OrderID, pair)
 		if err != nil {
-			return nil, nil, err
+			return nil, none, err
 		}
 		if mem != nil && !mem.OwnsOrder(r.ID) {
-			return nil, nil, fmt.Errorf("this computer did not place the order %s on %s: AI orders act only on what they opened", r.ID, pair)
+			return nil, none, fmt.Errorf("this computer did not place the order %s on %s: AI orders act only on what they opened", r.ID, pair)
 		}
 		a = orderplan.BuildCancel(venue, pair, r, m)
 	case KindMoveStop:
 		if h == nil {
-			return nil, nil, fmt.Errorf("no position is open on %s %s: no stop to move", venue, pair)
+			return nil, none, fmt.Errorf("no position is open on %s %s: no stop to move", venue, pair)
 		}
 		if in.Stop <= 0 {
-			return nil, nil, fmt.Errorf("stop: the new stop's price")
+			return nil, none, fmt.Errorf("stop: the new stop's price")
 		}
 		if err := mine("position"); err != nil {
-			return nil, nil, err
+			return nil, none, err
 		}
 		a = orderplan.BuildMoveStop(venue, pair, *h, in.Stop, m, e.cfg.Limits.Plan())
 	case KindMoveTarget:
 		if h == nil {
-			return nil, nil, fmt.Errorf("no position is open on %s %s: no target to set", venue, pair)
+			return nil, none, fmt.Errorf("no position is open on %s %s: no target to set", venue, pair)
 		}
 		if in.Target <= 0 {
-			return nil, nil, fmt.Errorf("target: the new target's price")
+			return nil, none, fmt.Errorf("target: the new target's price")
 		}
 		if err := mine("position"); err != nil {
-			return nil, nil, err
+			return nil, none, err
 		}
 		a = orderplan.BuildMoveTarget(venue, pair, *h, in.Target, m, e.cfg.Limits.Plan())
 	}
 	if !a.OK {
-		return nil, &a, &ActionRefused{Action: a}
+		return v, a, &ActionRefused{Action: a}
 	}
-	p, err := e.server.Propose(ctx, ProposalInput{Venue: venue, Pair: pair, Kind: in.Kind, Action: &a, Executor: e.id, AutoAllowed: e.cfg.AutoAllowed, Request: in.Request})
-	if err != nil {
-		return nil, &a, err
-	}
-	return p, &a, nil
+	return v, a, nil
 }
 
 // pickResting is the entry to cancel: the one named, or the only one.

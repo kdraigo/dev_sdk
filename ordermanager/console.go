@@ -199,6 +199,18 @@ func (c *Console) Owns(symbol string) bool {
 	return c.state.Symbols[symbolKey(symbol)]
 }
 
+// Symbols are the contracts where this executor has a position or an order.
+func (c *Console) Symbols() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]string, 0, len(c.state.Symbols))
+	for s := range c.state.Symbols {
+		out = append(out, s)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // OwnsOrder: this order is an AI order's.
 func (c *Console) OwnsOrder(id string) bool {
 	c.mu.Lock()

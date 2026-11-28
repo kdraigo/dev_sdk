@@ -70,6 +70,9 @@ type Executor struct {
 	logf    func(format string, a ...any)
 	// host names where it runs, for the live console's "stopped".
 	host string
+	// manager: an order manager (AsManager), named name.
+	manager bool
+	name    string
 
 	place sync.Mutex // one placement at a time: each re-reads the account
 
@@ -517,6 +520,14 @@ func (e *Executor) Run(ctx context.Context) {
 		e.runConsole(ctx)
 	}()
 	defer func() { <-consoleDone }()
+	if e.manager {
+		stateDone := make(chan struct{})
+		go func() {
+			defer close(stateDone)
+			e.runState(ctx)
+		}()
+		defer func() { <-stateDone }()
+	}
 	wait := time.Second
 	for ctx.Err() == nil {
 		body, err := e.server.Events(ctx, e.id)
@@ -549,6 +560,14 @@ func (e *Executor) Run(ctx context.Context) {
 			}
 			for _, b := range builds(ev) {
 				go e.HandleBuild(context.WithoutCancel(ctx), b)
+			}
+			if e.manager {
+				for _, m := range manuals(ev) {
+					go e.HandleManual(context.WithoutCancel(ctx), m)
+				}
+				for _, a := range actsNow(ev) {
+					go e.HandleActNow(context.WithoutCancel(ctx), a)
+				}
 			}
 		})
 		body.Close()

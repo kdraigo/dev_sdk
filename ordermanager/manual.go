@@ -1,0 +1,403 @@
+package ordermanager
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/kdraigo/dev_sdk/orderexec"
+	"github.com/kdraigo/dev_sdk/orderplan"
+	"github.com/kdraigo/dev_sdk/types"
+)
+
+// The user's own orders from the Chart page (wiki roadmap/order_manager_m1.md,
+// Slice 2). The click was the user's yes, so there is no proposal: each is
+// checked here against the same limits as the AI's orders (risk sizing aside:
+// the user chose the size) and placed at once. kdraigo delivers them live
+// only, never from a backlog, so a click is never carried out late; the
+// journal, keyed by the request, places each once.
+
+// ManualRequest is a "manual" event: an order the user placed by hand.
+type ManualRequest struct {
+	Request string      `json:"request"`
+	Order   ManualOrder `json:"order"`
+}
+
+// ManualOrder is the order as the Chart page's ticket sent it.
+type ManualOrder struct {
+	Venue     string  `json:"venue"`
+	Pair      string  `json:"pair"`
+	Side      string  `json:"side"`       // long or short
+	EntryType string  `json:"entry_type"` // market or limit
+	Entry     float64 `json:"entry,omitempty"`
+	Qty       float64 `json:"qty"`
+	Stop      float64 `json:"stop,omitempty"`
+	Target    float64 `json:"target,omitempty"`
+	Leverage  float64 `json:"leverage,omitempty"`
+}
+
+// ActNowRequest is an "action" event: the user's own close, cancel, or move of
+// a stop or target, done now.
+type ActNowRequest struct {
+	Request string        `json:"request"`
+	Action  ActionRequest `json:"action"`
+}
+
+// RequestPlaced answers a manual order or action that was carried out.
+const RequestPlaced = "placed"
+
+// manualDoc is the answer to a manual request.
+type manualDoc struct {
+	Ticket      *orderplan.Ticket       `json:"ticket,omitempty"`
+	Result      *orderexec.Result       `json:"result,omitempty"`
+	Built       *orderplan.Action       `json:"built,omitempty"`
+	Action      *orderexec.ActionResult `json:"action,omitempty"`
+	Error       string                  `json:"error,omitempty"`
+	Unprotected bool                    `json:"unprotected,omitempty"`
+}
+
+func manuals(ev event) []ManualRequest {
+	if ev.Name != "manual" {
+		return nil
+	}
+	var r ManualRequest
+	if json.Unmarshal([]byte(ev.Data), &r) == nil && r.Request != "" {
+		return []ManualRequest{r}
+	}
+	return nil
+}
+
+func actsNow(ev event) []ActNowRequest {
+	if ev.Name != "action" {
+		return nil
+	}
+	var r ActNowRequest
+	if json.Unmarshal([]byte(ev.Data), &r) == nil && r.Request != "" {
+		return []ActNowRequest{r}
+	}
+	return nil
+}
+
+// claim marks a request busy; false when it already is.
+func (e *Executor) claim(key string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.busy[key] {
+		return false
+	}
+	e.busy[key] = true
+	return true
+}
+
+func (e *Executor) unclaim(key string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.busy, key)
+}
+
+// answer tells kdraigo what became of a manual request, and journals that it
+// was heard.
+func (e *Executor) answer(ctx context.Context, id, status string, doc manualDoc) {
+	if doc.Error != "" {
+		e.logf("orders: manual %s %s: %s", id, status, doc.Error)
+	}
+	if err := e.server.RequestResult(ctx, id, e.id, status, doc); err != nil {
+		e.logf("orders: could not answer %s: %v", id, err)
+		return
+	}
+	_ = e.journal.Reported(id, status)
+}
+
+// HandleManual places an order the user placed by hand, once.
+func (e *Executor) HandleManual(ctx context.Context, r ManualRequest) {
+	key := "manual:" + r.Request
+	if !e.claim(key) {
+		return
+	}
+	defer e.unclaim(key)
+	e.place.Lock()
+	status, doc := func() (string, manualDoc) {
+		defer e.place.Unlock()
+		if s := e.journal.State(r.Request); s != "" {
+			return RequestFailed, manualDoc{Error: "this order was already handled (" + s + "): not placed again"}
+		}
+		return e.placeManual(ctx, r)
+	}()
+	e.answer(ctx, r.Request, status, doc)
+	e.ReportState(ctx)
+}
+
+func (e *Executor) placeManual(ctx context.Context, r ManualRequest) (string, manualDoc) {
+	o := r.Order
+	pair := strings.ToUpper(o.Pair)
+	if o.Venue != e.cfg.Venue {
+		return RequestRefused, manualDoc{Error: fmt.Sprintf("this order manager trades %s, not %s", e.cfg.Venue, o.Venue)}
+	}
+	if o.EntryType == string(orderplan.AtLimit) && e.cfg.Venue != "bybit_futures" {
+		return RequestRefused, manualDoc{Error: fmt.Sprintf("a limit entry on %s comes with the plan engine (its stop and target placed at the fill): enter at market for now", e.cfg.Venue)}
+	}
+	v, err := e.venues(ctx, pair)
+	if err != nil {
+		return RequestFailed, manualDoc{Error: fmt.Sprintf("%s: %v", e.cfg.Venue, err)}
+	}
+	if err := e.shared(ctx, v, o.Venue, pair); err != nil {
+		return RequestRefused, manualDoc{Error: err.Error()}
+	}
+	m, a, err := e.snapshot(ctx, v, o.Venue, pair)
+	if err != nil {
+		return RequestFailed, manualDoc{Error: fmt.Sprintf("%s: %v", e.cfg.Venue, err)}
+	}
+	t := orderplan.BuildManual(orderplan.Manual{
+		Venue: o.Venue, Symbol: pair, Side: orderplan.Side(o.Side), EntryType: orderplan.EntryType(o.EntryType),
+		Entry: o.Entry, Qty: o.Qty, Stop: o.Stop, Target: o.Target, Leverage: o.Leverage,
+	}, m, a, e.cfg.Limits.Plan(), e.cfg.StopRequired())
+	if !t.OK {
+		return RequestRefused, manualDoc{Ticket: &t, Error: "the order did not pass its checks, so nothing was placed:\n" + failedChecks(t.Checks)}
+	}
+	if msg := e.clearOld(ctx, v, t, a); msg != "" {
+		return RequestRefused, manualDoc{Ticket: &t, Error: msg}
+	}
+	if err := e.journal.StartedOpen(r.Request, t.Hash); err != nil {
+		return RequestFailed, manualDoc{Ticket: &t, Error: "not placed: the local journal could not be written (" + err.Error() + ")"}
+	}
+	res, err := orderexec.Open(ctx, v, t, orderexec.Options{Reason: map[string]any{"source": "manual", "request": r.Request}})
+	if res != nil {
+		e.track(ctx, v, t.Venue, t.Symbol, res.EntryID, res.StopID, res.TargetID, res.CloseID)
+	}
+	if err != nil {
+		return RequestFailed, manualDoc{Ticket: &t, Result: res, Error: err.Error(), Unprotected: errors.Is(err, orderexec.ErrUnprotected)}
+	}
+	return RequestPlaced, manualDoc{Ticket: &t, Result: res}
+}
+
+// HandleActNow carries out the user's own action on what is open, once.
+func (e *Executor) HandleActNow(ctx context.Context, r ActNowRequest) {
+	key := "action:" + r.Request
+	if !e.claim(key) {
+		return
+	}
+	defer e.unclaim(key)
+	e.place.Lock()
+	status, doc := func() (string, manualDoc) {
+		defer e.place.Unlock()
+		if s := e.journal.State(r.Request); s != "" {
+			return RequestFailed, manualDoc{Error: "this action was already handled (" + s + "): not done again"}
+		}
+		return e.actNow(ctx, r)
+	}()
+	e.answer(ctx, r.Request, status, doc)
+	e.ReportState(ctx)
+}
+
+func (e *Executor) actNow(ctx context.Context, r ActNowRequest) (string, manualDoc) {
+	in := r.Action
+	if in.Venue != "" && in.Venue != e.cfg.Venue {
+		return RequestRefused, manualDoc{Error: fmt.Sprintf("this order manager trades %s, not %s", e.cfg.Venue, in.Venue)}
+	}
+	if in.Pair == "" {
+		return RequestRefused, manualDoc{Error: "the action names no pair"}
+	}
+	v, a, err := e.actionFor(ctx, ActionInput{Kind: in.Kind, Venue: e.cfg.Venue, Pair: in.Pair, OrderID: in.OrderID, Stop: in.Stop, Target: in.Target})
+	if err != nil {
+		var refused *ActionRefused
+		if errors.As(err, &refused) {
+			return RequestRefused, manualDoc{Built: &refused.Action, Error: err.Error()}
+		}
+		return RequestRefused, manualDoc{Error: err.Error()}
+	}
+	if err := e.journal.Started(r.Request, a.Hash); err != nil {
+		return RequestFailed, manualDoc{Built: &a, Error: "not done: the local journal could not be written (" + err.Error() + ")"}
+	}
+	res, err := orderexec.Act(ctx, v, a, orderexec.Options{Reason: map[string]any{"source": "manual", "request": r.Request, "action": string(a.Kind)}})
+	if res != nil {
+		e.track(ctx, v, a.Venue, a.Symbol, append([]string{res.OrderID}, res.Cancelled...)...)
+	}
+	if err != nil {
+		return RequestFailed, manualDoc{Built: &a, Action: res, Error: err.Error()}
+	}
+	return RequestPlaced, manualDoc{Built: &a, Action: res}
+}
+
+// ── state for the Chart page ─────────────────────────────────────────────────
+
+// ManagerState is what the order manager holds now, as the Chart page shows
+// it: the wallet, each position with what protects it, the resting orders.
+type ManagerState struct {
+	Name        string          `json:"name"`
+	Venue       string          `json:"venue"`
+	Network     string          `json:"network"`
+	RequireStop bool            `json:"require_stop"`
+	Available   float64         `json:"available"`
+	Wallet      float64         `json:"wallet"`
+	Equity      float64         `json:"equity"`
+	Positions   []PositionState `json:"positions"`
+	OpenOrders  []OrderState    `json:"open_orders"`
+	At          time.Time       `json:"at"`
+}
+
+// PositionState is one open position.
+type PositionState struct {
+	Symbol      string  `json:"symbol"`
+	Side        string  `json:"side"` // long or short
+	Qty         float64 `json:"qty"`
+	Entry       float64 `json:"entry"`
+	Mark        float64 `json:"mark"`
+	Unrealized  float64 `json:"unrealized"`
+	Leverage    float64 `json:"leverage,omitempty"`
+	Liquidation float64 `json:"liquidation,omitempty"`
+	Stop        float64 `json:"stop,omitempty"`
+	StopID      string  `json:"stop_id,omitempty"`
+	Target      float64 `json:"target,omitempty"`
+	TargetID    string  `json:"target_id,omitempty"`
+}
+
+// OrderState is one resting order.
+type OrderState struct {
+	ID         string  `json:"id"`
+	Symbol     string  `json:"symbol"`
+	Side       string  `json:"side"`
+	Type       string  `json:"type"`
+	Qty        float64 `json:"qty"`
+	Price      float64 `json:"price,omitempty"`
+	StopPrice  float64 `json:"stop_price,omitempty"`
+	ReduceOnly bool    `json:"reduce_only"`
+}
+
+// AsManager makes the executor an order manager named name: it reports its
+// state for the Chart page (ReportState, every stateEvery) and takes the
+// user's own orders from it (manual and action events).
+func (e *Executor) AsManager(name string) *Executor {
+	e.name, e.manager = name, true
+	return e
+}
+
+// State reads the account now: the wallet, the positions with their stops
+// and targets, and the resting orders on the contracts this manager uses or
+// holds.
+func (e *Executor) State(ctx context.Context) (ManagerState, error) {
+	s := ManagerState{Name: e.name, Venue: e.cfg.Venue, Network: e.cfg.Network, RequireStop: e.cfg.StopRequired(), At: e.now().UTC(),
+		Positions: []PositionState{}, OpenOrders: []OrderState{}}
+	v, err := e.venues(ctx, "BTCUSDT")
+	if err != nil {
+		return s, err
+	}
+	acct, err := v.GetAccount(ctx, e.cfg.Venue, orderexec.Settlement)
+	if err != nil {
+		return s, fmt.Errorf("account: %w", err)
+	}
+	for _, b := range acct.Balances {
+		if strings.EqualFold(b.Asset, orderexec.Settlement) {
+			s.Available, s.Wallet = b.Free, b.Free+b.Lock
+		}
+	}
+	positions, err := v.GetPositions(ctx, e.cfg.Venue)
+	if err != nil {
+		return s, fmt.Errorf("positions: %w", err)
+	}
+	symbols := map[string]bool{}
+	if c := e.live(); c != nil {
+		for _, sym := range c.Symbols() {
+			symbols[sym] = true
+		}
+	}
+	unrealized := 0.0
+	for _, p := range positions {
+		if p == nil || p.Size == 0 {
+			continue
+		}
+		sym := symbolKey(p.Symbol)
+		symbols[sym] = true
+		s.Positions = append(s.Positions, PositionState{
+			Symbol: sym, Side: strings.ToLower(p.Side), Qty: p.Size, Entry: p.EntryPrice, Mark: p.MarkPrice,
+			Unrealized: p.UnrealizedPnL, Leverage: p.Leverage, Liquidation: p.LiquidationPrice,
+		})
+		unrealized += p.UnrealizedPnL
+	}
+	s.Equity = s.Wallet + unrealized
+	lister, ok := v.(openOrderLister)
+	if !ok {
+		return s, nil
+	}
+	for sym := range symbols {
+		open, err := lister.ListOpenOrders(ctx, e.cfg.Venue, sym)
+		if err != nil {
+			return s, fmt.Errorf("open orders on %s: %w", sym, err)
+		}
+		for _, o := range open {
+			if o == nil {
+				continue
+			}
+			s.OpenOrders = append(s.OpenOrders, OrderState{
+				ID: o.ID, Symbol: sym, Side: string(o.Side), Type: string(o.Type), Qty: o.Quantity,
+				Price: o.Price, StopPrice: o.StopPrice, ReduceOnly: o.ReduceOnly,
+			})
+			if !o.ReduceOnly {
+				continue
+			}
+			for i := range s.Positions {
+				if s.Positions[i].Symbol != sym {
+					continue
+				}
+				switch o.Type {
+				case types.OrderTypeStopLoss, types.OrderTypeStopLossLimit:
+					s.Positions[i].Stop, s.Positions[i].StopID = o.StopPrice, o.ID
+				case types.OrderTypeTakeProfitLimit, types.OrderTypeLimit:
+					s.Positions[i].Target, s.Positions[i].TargetID = o.Price, o.ID
+				}
+			}
+		}
+	}
+	sortState(&s)
+	return s, nil
+}
+
+// ReportState sends the state to kdraigo (the Chart page); a failure is
+// logged and the next round sends it again.
+func (e *Executor) ReportState(ctx context.Context) {
+	if e.server == nil {
+		return
+	}
+	s, err := e.State(ctx)
+	if err != nil {
+		e.logf("orders: reading the state: %v", err)
+		return
+	}
+	if err := e.server.ReportState(ctx, e.id, s); err != nil {
+		e.logf("orders: reporting the state: %v", err)
+	}
+}
+
+// stateEvery is how often an order manager reports its state.
+const stateEvery = 15 * time.Second
+
+// runState reports the state every stateEvery until ctx ends.
+func (e *Executor) runState(ctx context.Context) {
+	e.ReportState(ctx)
+	t := time.NewTicker(stateEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			e.ReportState(ctx)
+		}
+	}
+}
+
+// sortState orders the state by contract and id, so two reads of the same
+// account compare equal.
+func sortState(s *ManagerState) {
+	sort.Slice(s.Positions, func(i, j int) bool { return s.Positions[i].Symbol < s.Positions[j].Symbol })
+	sort.Slice(s.OpenOrders, func(i, j int) bool {
+		a, b := s.OpenOrders[i], s.OpenOrders[j]
+		if a.Symbol != b.Symbol {
+			return a.Symbol < b.Symbol
+		}
+		return a.ID < b.ID
+	})
+}
