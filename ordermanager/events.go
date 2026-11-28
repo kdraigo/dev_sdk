@@ -102,6 +102,11 @@ type PlanRequest struct {
 	Stop           float64             `json:"stop"`
 	Target         float64             `json:"target"`
 	Risk           float64             `json:"risk,omitempty"`
+	// Targets, two or more, take the position off in parts (the last is
+	// the drawing's target); StopToEntry moves the stop to the entry after
+	// the first.
+	Targets     []orderplan.TargetLeg `json:"targets,omitempty"`
+	StopToEntry bool                  `json:"stop_to_entry,omitempty"`
 }
 
 // builds is what an event asks the order manager to build: a "build" event,

@@ -248,3 +248,36 @@ func TestFollowed_NewPositionEndsTheOldPlan(t *testing.T) {
 	require.Len(t, plans, 1)
 	assert.Equal(t, "rq-2", plans[0].ID)
 }
+
+// The AI's plan with several targets, through kdraigo: built here on this
+// account's numbers, proposed, confirmed, placed and followed.
+func TestLadder_AIProposal(t *testing.T) {
+	e, srv, x, book := binanceManager(t)
+	x.numbered = true
+	b := buildLong("rq-a")
+	b.Plan.Venue = "binance_futures"
+	b.Plan.Targets = []orderplan.TargetLeg{{Price: 66000, Fraction: 0.5}, {Price: 66500, Fraction: 0.25}, {Price: 67000, Fraction: 0.25}}
+	b.Plan.StopToEntry = true
+	e.HandleBuild(context.Background(), b)
+	require.Equal(t, RequestProposed, srv.requests["rq-a"], srv.requestDocs["rq-a"].Error)
+	in := srv.proposed[len(srv.proposed)-1]
+	require.Len(t, in.Ticket.Targets, 3, "the proposal shows the parts the user confirms")
+	assert.True(t, in.Ticket.StopToEntry)
+
+	id := srv.requestDocs["rq-a"].Proposal
+	srv.confirm(id)
+	e.Handle(context.Background(), id)
+	require.Equal(t, StatusPlaced, srv.proposals[id].Status, srv.results[id].Error)
+	assert.Equal(t, []string{"BUY MARKET 0.01", "SELL STOP 0.01 @ 64000", "SELL TARGET 0.005 @ 66000", "SELL TARGET 0.002 @ 66500", "SELL TARGET 0.003 @ 67000"}, x.placed)
+	p := book.List()[0]
+	assert.Equal(t, PhaseOpen, p.Phase)
+	assert.Equal(t, "ai-order", p.Source)
+	assert.True(t, p.StopToEntry)
+
+	// Where nothing follows them, several targets are refused.
+	e2, srv2, _ := rig(t)
+	e2.cfg.Venue = "binance_futures"
+	e2.HandleBuild(context.Background(), b)
+	assert.Equal(t, RequestRefused, srv2.requests["rq-a"])
+	assert.Contains(t, srv2.requestDocs["rq-a"].Error, "several targets")
+}

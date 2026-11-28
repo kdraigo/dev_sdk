@@ -63,6 +63,11 @@ type Plan struct {
 	// fills, in USDT. Zero means Limits.RiskPerTrade. It can only lower the
 	// limit, never raise it.
 	Risk float64
+	// Targets, two or more, take the position off in parts (Target is then
+	// the last); StopToEntry moves the stop to the entry after the first.
+	// Only an order manager places them.
+	Targets     []TargetLeg
+	StopToEntry bool
 }
 
 // Market is the contract's rules and price now, read from the exchange.
@@ -234,6 +239,9 @@ func Build(p Plan, m Market, a Account, l Limits) Ticket {
 
 	t.Stop = nearest(p.Stop, m.TickSize)
 	t.Target = nearest(p.Target, m.TickSize)
+	if len(p.Targets) > 0 && !checkTargets(c, &t, p.Targets, p.StopToEntry, m) {
+		return t.finish(c)
+	}
 	long := p.Side == Long
 	entry := p.Entry
 	if p.EntryType == AtLimit {
@@ -274,6 +282,7 @@ func Build(p Plan, m Market, a Account, l Limits) Ticket {
 	}
 	stopGap := math.Abs(t.Price-t.Stop) / t.Price
 	c.add("stop distance", stopGap >= l.MinStopGap && t.Stop != t.Price, fmt.Sprintf("the stop is %.2f%% from the entry (at least %.2f%%)", 100*stopGap, 100*l.MinStopGap))
+	targetSides(c, &t, m)
 	if !c.ok() {
 		return t.finish(c)
 	}
@@ -295,6 +304,7 @@ func Build(p Plan, m Market, a Account, l Limits) Ticket {
 	t.Notional = t.Qty * t.Price
 	t.Risk = t.Qty * perUnit
 	t.Reward = t.Qty * math.Abs(t.Target-t.Price)
+	sizeTargets(c, &t, m)
 	if t.Risk > 0 {
 		t.RewardRisk = t.Reward / t.Risk
 	}
@@ -304,7 +314,11 @@ func Build(p Plan, m Market, a Account, l Limits) Ticket {
 	}
 	c.add("size", t.Qty > 0 && t.Qty >= m.MinQty && (m.MinNotional <= 0 || t.Notional >= m.MinNotional), sizeDetail+minimums(m))
 	if l.MinRewardToRisk > 0 {
-		c.add("reward to risk", t.RewardRisk >= l.MinRewardToRisk, fmt.Sprintf("the target pays %.2fR (at least %.2fR)", t.RewardRisk, l.MinRewardToRisk))
+		what := "the target pays"
+		if len(t.Targets) >= 2 {
+			what = "the targets together pay"
+		}
+		c.add("reward to risk", t.RewardRisk >= l.MinRewardToRisk, fmt.Sprintf("%s %.2fR (at least %.2fR)", what, t.RewardRisk, l.MinRewardToRisk))
 	}
 
 	// Leverage, margin and liquidation, on isolated margin, at the entry.
@@ -380,10 +394,14 @@ func Recheck(t Ticket, m Market, a Account, l Limits, tol Tolerance) []Check {
 		price = m.Mark
 		drift := math.Abs(m.Mark-t.Mark) / t.Mark
 		c.add("price drift", drift <= tol.PriceDrift, fmt.Sprintf("the price moved %.2f%% since the ticket (at most %.2f%%)", 100*drift, 100*tol.PriceDrift))
+		first, which := t.Target, "target"
+		if len(t.Targets) >= 2 {
+			first, which = t.Targets[0].Price, "first target"
+		}
 		if t.Side == Long {
-			c.add("price now", t.Stop < m.Mark && m.Mark < t.Target, "the price is still between the stop and the target")
+			c.add("price now", t.Stop < m.Mark && m.Mark < first, "the price is still between the stop and the "+which)
 		} else {
-			c.add("price now", t.Target < m.Mark && m.Mark < t.Stop, "the price is still between the target and the stop")
+			c.add("price now", first < m.Mark && m.Mark < t.Stop, "the price is still between the "+which+" and the stop")
 		}
 	} else {
 		// A limit still has to be safe to rest: the price must not have gone

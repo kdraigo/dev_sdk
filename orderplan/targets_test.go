@@ -93,3 +93,35 @@ func TestSplitQty(t *testing.T) {
 	assert.Equal(t, []float64{0.1, 0, 0.2}, SplitQty(legs, 0.3, 0.1), "a part of nothing goes to the last")
 	assert.Equal(t, []float64{}, SplitQty(nil, 1, 0.1))
 }
+
+// The AI's plan with several targets: sized from the risk as always, then
+// split; the reward to risk is the parts' together.
+func TestBuild_Targets(t *testing.T) {
+	p := longPlan()
+	p.Venue = "binance_futures"
+	p.Targets = []TargetLeg{{Price: 101500, Fraction: 0.5}, {Price: 102000, Fraction: 0.25}, {Price: 103000.06, Fraction: 0.25}}
+	p.StopToEntry = true
+	tk := Build(p, btc, acc, lim)
+	require.True(t, tk.OK, "%v", tk.Checks)
+	plain := Build(longPlan(), btc, acc, lim)
+	assert.Equal(t, plain.Qty, tk.Qty, "the size comes from the stop, as for one target")
+	require.Len(t, tk.Targets, 3)
+	var sum float64
+	for _, l := range tk.Targets {
+		sum += l.Qty
+	}
+	assert.InDelta(t, tk.Qty, sum, 1e-9)
+	assert.Less(t, tk.RewardRisk, plain.RewardRisk, "taking parts early pays less than all at the last")
+	assert.Empty(t, failedNames(VerifyShape(tk)))
+
+	l := lim
+	l.MinRewardToRisk = plain.RewardRisk - 0.01
+	assert.Contains(t, failed(Build(p, btc, acc, l)), "reward to risk", "judged on the parts together")
+
+	// At placing, the first target is the one the price must not have passed.
+	m := btc
+	m.Mark = 101600
+	assert.Contains(t, failedNames(Recheck(tk, m, acc, lim, Tolerance{PriceDrift: 0.02, RiskSlack: 0.5})), "price now")
+	m.Mark = 100100
+	assert.NotContains(t, failedNames(Recheck(tk, m, acc, lim, Tolerance{PriceDrift: 0.02, RiskSlack: 0.5})), "price now")
+}
