@@ -55,7 +55,7 @@ func Snapshot(ctx context.Context, v Venue, exchange, symbol string, now time.Ti
 	}
 	m = orderplan.Market{
 		TickSize: c.TickSize, StepSize: c.StepSize, MinQty: c.MinQty, MinNotional: c.MinNotional,
-		MaxLeverage: c.MaxLeverage, MaintenanceMargin: c.MaintenanceMargin, Mark: c.Mark,
+		MaxLeverage: c.MaxLeverage, MaintenanceMargin: c.MaintenanceMargin, Mark: c.Mark, Now: now,
 	}
 
 	acct, err := v.GetAccount(ctx, exchange, Settlement)

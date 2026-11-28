@@ -266,8 +266,10 @@ func TestLadder_AIProposal(t *testing.T) {
 
 	id := srv.requestDocs["rq-a"].Proposal
 	srv.confirm(id)
+	before := len(srv.states)
 	e.Handle(context.Background(), id)
 	require.Equal(t, StatusPlaced, srv.proposals[id].Status, srv.results[id].Error)
+	assert.Greater(t, len(srv.states), before, "the Chart page hears what was placed at once (wiki bug #87)")
 	assert.Equal(t, []string{"BUY MARKET 0.01", "SELL STOP 0.01 @ 64000", "SELL TARGET 0.005 @ 66000", "SELL TARGET 0.002 @ 66500", "SELL TARGET 0.003 @ 67000"}, x.placed)
 	p := book.List()[0]
 	assert.Equal(t, PhaseOpen, p.Phase)

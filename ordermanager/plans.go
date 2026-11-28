@@ -78,6 +78,13 @@ type TradePlan struct {
 	Done      []string `json:"done,omitempty"`
 	StopMoved bool     `json:"stop_moved,omitempty"`
 
+	// Conditions are checked on closed bars (Milestone 2c); Checked is, per
+	// timeframe, the close of the last bar read; Triggered says which was
+	// met, while its action is not done yet.
+	Conditions []orderplan.Condition `json:"conditions,omitempty"`
+	Checked    map[string]time.Time  `json:"checked,omitempty"`
+	Triggered  string                `json:"triggered,omitempty"`
+
 	// Tries counts the failed rounds of the step it is on.
 	Tries int `json:"tries,omitempty"`
 }
@@ -233,9 +240,12 @@ func (e *Executor) rest(id, source string, t orderplan.Ticket, res *orderexec.Re
 	p := TradePlan{
 		ID: id, Venue: t.Venue, Symbol: t.Symbol, Side: t.Side, EntryID: res.EntryID, StopID: res.StopID,
 		Qty: t.Qty, Entry: t.Entry, Stop: t.Stop, Target: t.Target, Targets: t.Targets, StopToEntry: t.StopToEntry,
-		TickSize: t.TickSize, StepSize: t.StepSize, Placed: now, Expires: now.Add(limitTTL), Source: source,
+		TickSize: t.TickSize, StepSize: t.StepSize, Placed: now, Expires: expiryOf(t.Conditions, now), Source: source,
+		Conditions: t.Conditions,
 	}
+	startConditions(&p, orderplan.OnEntry, now)
 	if t.EntryType != orderplan.AtLimit {
+		startConditions(&p, orderplan.OnPosition, now)
 		if res.Filled <= 0 {
 			return
 		}
@@ -413,12 +423,17 @@ func (e *Executor) follow(ctx context.Context, p TradePlan) (bool, error) {
 		e.logf("orders: the stop of the limit entry %s on %s is gone (%s): the entry was cancelled, as it never rests without its stop", p.EntryID, p.Symbol, st)
 		return true, nil
 	}
+	if p.Triggered != "" || p.hasConditions(orderplan.OnEntry) {
+		if acted, err := e.entryCondition(ctx, v, &p); acted || err != nil {
+			return acted, err
+		}
+	}
 	if e.now().After(p.Expires) {
 		if err := takeBack(ctx, v, p.Venue, p.Symbol, p.EntryID); err != nil {
 			return false, e.retry(p, fmt.Errorf("the entry expired but could not be cancelled: %w", err))
 		}
 		e.track(ctx, v, p.Venue, p.Symbol, p.EntryID)
-		e.logf("orders: the limit entry %s on %s expired (%s): cancelled; the next round takes its stop back", p.EntryID, p.Symbol, p.Expires.Format(time.RFC3339))
+		e.logf("orders: the limit entry %s on %s was cancelled at %s, as asked (unfilled); the next round takes its stop back", p.EntryID, p.Symbol, p.Expires.UTC().Format(time.RFC3339))
 		return true, nil
 	}
 	return false, nil
@@ -444,6 +459,9 @@ func (e *Executor) opened(ctx context.Context, v orderexec.Venue, p TradePlan, q
 	}
 	p.Phase, p.Filled, p.AvgEntry, p.Tries = PhaseOpen, math.Min(qty, h.Qty), avg, 0
 	p.TargetIDs = make([]string, len(p.legs()))
+	// The entry's conditions are over; the position's count from the fill.
+	p.Triggered = ""
+	startConditions(&p, orderplan.OnPosition, e.now().UTC())
 	if err := e.plans.put(p); err != nil {
 		return false, fmt.Errorf("filled %g at %g; the plan could not be written down: %w", qty, avg, err)
 	}
@@ -512,6 +530,8 @@ func (e *Executor) followOpen(ctx context.Context, v orderexec.Venue, p TradePla
 	if h == nil {
 		how := ""
 		switch {
+		case p.Triggered != "":
+			how = "by its condition"
 		case p.allTargetsFilled():
 			how = "at its last target"
 		case statusOf(ctx, v, p.Venue, p.Symbol, p.StopID) == types.OrderStatusFilled:
@@ -558,6 +578,11 @@ func (e *Executor) followOpen(ctx context.Context, v orderexec.Venue, p TradePla
 			}
 			changed = true
 			break
+		}
+	}
+	if p.Triggered != "" || p.hasConditions(orderplan.OnPosition) {
+		if acted, err := e.positionCondition(ctx, v, &p, h, exits); acted || err != nil {
+			return true, err
 		}
 	}
 	if p.StopToEntry && !p.StopMoved && len(p.Done) > 0 {

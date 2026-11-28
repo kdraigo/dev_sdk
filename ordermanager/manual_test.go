@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/kdraigo/dev_sdk/types"
 	"github.com/stretchr/testify/assert"
@@ -131,4 +132,29 @@ func TestManualEvents(t *testing.T) {
 	raw, _ = json.Marshal(a)
 	assert.Equal(t, []ActNowRequest{a}, actsNow(event{Name: "action", Data: string(raw)}))
 	_ = types.OrderTypeLimit
+}
+
+// The timed state report waits for a placement in progress, so it never reads
+// a filled entry before its stop (wiki bug #87).
+func TestStateWaitsForAPlacement(t *testing.T) {
+	e, srv, _ := holdingRig(t)
+	e.AsManager("bots-1")
+	e.place.Lock()
+	done := make(chan struct{})
+	go func() {
+		e.reportSettled(context.Background())
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("reported during a placement")
+	case <-time.After(50 * time.Millisecond):
+	}
+	srv.mu.Lock()
+	n := len(srv.states)
+	srv.mu.Unlock()
+	assert.Zero(t, n)
+	e.place.Unlock()
+	<-done
+	assert.Len(t, srv.states, 1, "reported once the placement ended")
 }

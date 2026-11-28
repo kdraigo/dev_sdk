@@ -496,6 +496,9 @@ func (e *Executor) build(ctx context.Context, r BuildRequest) (string, requestDo
 	if msg := e.targetsRefusal(len(p.Targets)); msg != "" {
 		return RequestRefused, requestDoc{Error: msg}
 	}
+	if msg := e.conditionsRefusal(len(p.Conditions)); msg != "" {
+		return RequestRefused, requestDoc{Error: msg}
+	}
 	if p.Venue != e.cfg.Venue {
 		return RequestRefused, requestDoc{Error: fmt.Sprintf("the drawing is on a %s chart, and this order manager trades %s", p.Venue, e.cfg.Venue)}
 	}
@@ -512,7 +515,7 @@ func (e *Executor) build(ctx context.Context, r BuildRequest) (string, requestDo
 	}
 	t := orderplan.Build(orderplan.Plan{
 		Venue: p.Venue, Symbol: p.Pair, Side: p.Side, EntryType: p.EntryType,
-		Entry: p.Entry, Stop: p.Stop, Target: p.Target, Risk: p.Risk, Targets: p.Targets, StopToEntry: p.StopToEntry,
+		Entry: p.Entry, Stop: p.Stop, Target: p.Target, Risk: p.Risk, Targets: p.Targets, StopToEntry: p.StopToEntry, Conditions: p.Conditions,
 	}, m, a, e.cfg.Limits.Plan())
 	if !t.OK {
 		return RequestRefused, requestDoc{Ticket: &t, Error: "the order did not pass its checks, so nothing was proposed:\n" + failedChecks(t.Checks)}
@@ -682,6 +685,11 @@ func (e *Executor) Handle(ctx context.Context, id string) {
 		status, doc = e.placeConfirmed(ctx, p)
 	}
 	e.report(ctx, id, status, doc)
+	if e.manager {
+		// The Chart page sees what was placed at once, read after the
+		// placement ended (still under its lock: nothing else is half done).
+		e.ReportState(ctx)
+	}
 }
 
 func (e *Executor) placeConfirmed(ctx context.Context, p *Proposal) (string, resultDoc) {

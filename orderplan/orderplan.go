@@ -25,6 +25,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Side of the position the plan opens.
@@ -68,6 +69,8 @@ type Plan struct {
 	// Only an order manager places them.
 	Targets     []TargetLeg
 	StopToEntry bool
+	// Conditions are rules the order manager checks on closed bars.
+	Conditions []Condition
 }
 
 // Market is the contract's rules and price now, read from the exchange.
@@ -81,6 +84,9 @@ type Market struct {
 	// to estimate the liquidation price. 0 uses DefaultMaintenanceMargin.
 	MaintenanceMargin float64
 	Mark              float64
+	// Now is when it was read (a time condition must be after it); zero
+	// skips that check.
+	Now time.Time
 }
 
 // DefaultMaintenanceMargin is used when the contract's rate is not known. It
@@ -204,6 +210,9 @@ type Ticket struct {
 	// the stop to the entry once the first is taken.
 	Targets     []TargetLeg `json:"targets,omitempty"`
 	StopToEntry bool        `json:"stop_to_entry,omitempty"`
+	// Conditions cancel the resting entry or close the position on a bar's
+	// close (or a time); the order manager checks them.
+	Conditions []Condition `json:"conditions,omitempty"`
 }
 
 // Build sizes the plan and checks it. A ticket with OK false must not be
@@ -283,6 +292,7 @@ func Build(p Plan, m Market, a Account, l Limits) Ticket {
 	stopGap := math.Abs(t.Price-t.Stop) / t.Price
 	c.add("stop distance", stopGap >= l.MinStopGap && t.Stop != t.Price, fmt.Sprintf("the stop is %.2f%% from the entry (at least %.2f%%)", 100*stopGap, 100*l.MinStopGap))
 	targetSides(c, &t, m)
+	checkConditions(c, &t, p.Conditions, m)
 	if !c.ok() {
 		return t.finish(c)
 	}
@@ -448,7 +458,7 @@ func Hash(t Ticket) string {
 		"v1", t.Venue, t.Symbol, string(t.Side), string(t.EntryType), fmtStep(t.Entry, t.TickSize),
 		fmtStep(t.Qty, t.StepSize), fmtStep(t.Stop, t.TickSize), fmtStep(t.Target, t.TickSize),
 		strconv.FormatFloat(t.Leverage, 'f', -1, 64), fmtStep(t.Mark, t.TickSize),
-	}, "|") + targetsHash(t)
+	}, "|") + targetsHash(t) + conditionsHash(t)
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
 }
@@ -477,6 +487,7 @@ func VerifyShape(t Ticket) []Check {
 		}
 		c.add("targets", ok && math.Abs(sum-t.Qty) <= t.StepSize/2, "the targets are in order away from the entry and their parts add up to the size")
 	}
+	conditionsShape(c, t)
 	c.add("checks", Passed(t.Checks), "every check passed when the ticket was built")
 	return c.list
 }

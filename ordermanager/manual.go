@@ -42,6 +42,9 @@ type ManualOrder struct {
 	// position. StopToEntry moves the stop to the entry after the first.
 	Targets     []orderplan.TargetLeg `json:"targets,omitempty"`
 	StopToEntry bool                  `json:"stop_to_entry,omitempty"`
+	// Conditions cancel the resting entry or close the position on a bar's
+	// close, or cancel the entry at a time (Milestone 2c).
+	Conditions []orderplan.Condition `json:"conditions,omitempty"`
 }
 
 // ActNowRequest is an "action" event: the user's own close, cancel, or move of
@@ -147,6 +150,9 @@ func (e *Executor) placeManual(ctx context.Context, r ManualRequest) (string, ma
 	if msg := e.targetsRefusal(len(o.Targets)); msg != "" {
 		return RequestRefused, manualDoc{Error: msg}
 	}
+	if msg := e.conditionsRefusal(len(o.Conditions)); msg != "" {
+		return RequestRefused, manualDoc{Error: msg}
+	}
 	v, err := e.venues(ctx, pair)
 	if err != nil {
 		return RequestFailed, manualDoc{Error: fmt.Sprintf("%s: %v", e.cfg.Venue, err)}
@@ -160,7 +166,7 @@ func (e *Executor) placeManual(ctx context.Context, r ManualRequest) (string, ma
 	}
 	t := orderplan.BuildManual(orderplan.Manual{
 		Venue: o.Venue, Symbol: pair, Side: orderplan.Side(o.Side), EntryType: orderplan.EntryType(o.EntryType),
-		Entry: o.Entry, Qty: o.Qty, Stop: o.Stop, Target: o.Target, Leverage: o.Leverage, Targets: o.Targets, StopToEntry: o.StopToEntry,
+		Entry: o.Entry, Qty: o.Qty, Stop: o.Stop, Target: o.Target, Leverage: o.Leverage, Targets: o.Targets, StopToEntry: o.StopToEntry, Conditions: o.Conditions,
 	}, m, a, e.cfg.Limits.Plan(), e.cfg.StopRequired())
 	if !t.OK {
 		return RequestRefused, manualDoc{Ticket: &t, Error: "the order did not pass its checks, so nothing was placed:\n" + failedChecks(t.Checks)}
@@ -264,7 +270,9 @@ type RestingState struct {
 	Target  float64 `json:"target,omitempty"`
 	// Targets are several targets, placed at the fill.
 	Targets []orderplan.TargetLeg `json:"targets,omitempty"`
-	Expires time.Time             `json:"expires"`
+	// Conditions cancel it, or close its position (Milestone 2c).
+	Conditions []orderplan.Condition `json:"conditions,omitempty"`
+	Expires    time.Time             `json:"expires"`
 }
 
 // PositionState is one open position.
@@ -291,6 +299,8 @@ type PositionState struct {
 	TargetsTotal int  `json:"targets_total,omitempty"`
 	StopToEntry  bool `json:"stop_to_entry,omitempty"`
 	StopMoved    bool `json:"stop_moved,omitempty"`
+	// Conditions close the position at market on a bar's close.
+	Conditions []orderplan.Condition `json:"conditions,omitempty"`
 }
 
 // TargetState is one resting target of a position.
@@ -359,7 +369,7 @@ func (e *Executor) State(ctx context.Context) (ManagerState, error) {
 				continue
 			}
 			s.Resting = append(s.Resting, RestingState{ID: p.ID, Symbol: sym, Side: string(p.Side), EntryID: p.EntryID, StopID: p.StopID,
-				Qty: p.Qty, Entry: p.Entry, Stop: p.Stop, Target: p.Target, Targets: p.Targets, Expires: p.Expires})
+				Qty: p.Qty, Entry: p.Entry, Stop: p.Stop, Target: p.Target, Targets: p.Targets, Conditions: p.Conditions, Expires: p.Expires})
 		}
 	}
 	unrealized := 0.0
@@ -375,6 +385,11 @@ func (e *Executor) State(ctx context.Context) (ManagerState, error) {
 		}
 		if pl, ok := open[sym]; ok {
 			ps.Followed, ps.TargetsDone, ps.TargetsTotal, ps.StopToEntry, ps.StopMoved = true, len(pl.Done), len(pl.legs()), pl.StopToEntry, pl.StopMoved
+			for _, c := range pl.Conditions {
+				if c.Applies == orderplan.OnPosition {
+					ps.Conditions = append(ps.Conditions, c)
+				}
+			}
 		}
 		s.Positions = append(s.Positions, ps)
 		unrealized += p.UnrealizedPnL
@@ -451,7 +466,7 @@ const stateEvery = 15 * time.Second
 
 // runState reports the state every stateEvery until ctx ends.
 func (e *Executor) runState(ctx context.Context) {
-	e.ReportState(ctx)
+	e.reportSettled(ctx)
 	t := time.NewTicker(stateEvery)
 	defer t.Stop()
 	for {
@@ -459,9 +474,19 @@ func (e *Executor) runState(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			e.ReportState(ctx)
+			e.reportSettled(ctx)
 		}
 	}
+}
+
+// reportSettled reports the state between placements, never during one: read
+// while an order is being placed, the account can show the filled entry
+// before the stop that follows it a moment later, and the Chart page would
+// say "NO STOP" (wiki bug #87). A placement reports its own state when done.
+func (e *Executor) reportSettled(ctx context.Context) {
+	e.place.Lock()
+	defer e.place.Unlock()
+	e.ReportState(ctx)
 }
 
 // sortState orders the state by contract and id, so two reads of the same

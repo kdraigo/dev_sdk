@@ -171,7 +171,7 @@ func TestSnapshot(t *testing.T) {
 	now := time.Date(2026, 11, 17, 15, 4, 5, 0, time.UTC)
 	m, a, err := Snapshot(context.Background(), v, "bybit_futures", "BTC/USDT", now)
 	require.NoError(t, err)
-	assert.Equal(t, orderplan.Market{TickSize: 0.1, StepSize: 0.001, MinQty: 0.001, MinNotional: 5, MaxLeverage: 100, MaintenanceMargin: 0.005, Mark: 65000}, m)
+	assert.Equal(t, orderplan.Market{TickSize: 0.1, StepSize: 0.001, MinQty: 0.001, MinNotional: 5, MaxLeverage: 100, MaintenanceMargin: 0.005, Mark: 65000, Now: now}, m)
 	assert.Equal(t, orderplan.Account{Available: 480, OpenPositions: 2, PositionOnSymbol: true, LossToday: 30}, a)
 	assert.Equal(t, time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC), v.since, "today is since 00:00 UTC")
 

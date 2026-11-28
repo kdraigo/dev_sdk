@@ -25,6 +25,8 @@ type Manual struct {
 	// position. StopToEntry moves the stop to the entry after the first.
 	Targets     []TargetLeg
 	StopToEntry bool
+	// Conditions are rules the order manager checks on closed bars.
+	Conditions []Condition
 }
 
 // BuildManual checks an order placed by hand and gives its ticket, marked
@@ -112,6 +114,7 @@ func BuildManual(o Manual, m Market, a Account, l Limits, requireStop bool) Tick
 		}
 	}
 	targetSides(c, &t, m)
+	checkConditions(c, &t, o.Conditions, m)
 	if !c.ok() {
 		return t.finish(c)
 	}

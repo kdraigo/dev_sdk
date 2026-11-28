@@ -107,6 +107,9 @@ type PlanRequest struct {
 	// the first.
 	Targets     []orderplan.TargetLeg `json:"targets,omitempty"`
 	StopToEntry bool                  `json:"stop_to_entry,omitempty"`
+	// Conditions cancel the resting entry or close the position on a bar's
+	// close, or cancel the entry at a time.
+	Conditions []orderplan.Condition `json:"conditions,omitempty"`
 }
 
 // builds is what an event asks the order manager to build: a "build" event,

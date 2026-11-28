@@ -40,6 +40,23 @@ type exchange struct {
 	cancelErr error
 	// numbered: stops and targets get ids of their own (sl-2, tp-3, …).
 	numbered bool
+	// bars: closed bars by timeframe, as GetHistoricalCandles serves them;
+	// barReads counts the reads.
+	bars     map[string][]*types.Candle
+	barReads int
+}
+
+func (x *exchange) GetHistoricalCandles(_ context.Context, _, _ string, from, to time.Time, tf types.Timeframe) ([]*types.Candle, error) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.barReads++
+	var out []*types.Candle
+	for _, b := range x.bars[string(tf)] {
+		if !b.OpenTime.Before(from) && !b.OpenTime.After(to) {
+			out = append(out, b)
+		}
+	}
+	return out, nil
 }
 
 func (x *exchange) PlaceOrder(_ context.Context, r *types.OrderRequest) (*types.Order, error) {
