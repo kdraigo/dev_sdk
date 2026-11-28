@@ -82,6 +82,23 @@ func WithEnvironment(env string) Option {
 	return func(p *httpPublisher) { p.environment = env }
 }
 
+// The kinds of live session a session_meta declares.
+const (
+	// KindAlgorithm is a strategy trading by its own rules: a bot. A
+	// session_meta without a kind means this.
+	KindAlgorithm = "algorithm"
+	// KindOrderManager receives orders and places them: it has no strategy
+	// of its own. The Chart page lists it among the wallets while it is
+	// online, and the user's orders and their AI's go to it.
+	KindOrderManager = "order_manager"
+)
+
+// WithKind declares what the session is (KindAlgorithm, KindOrderManager) in
+// session_meta.
+func WithKind(kind string) Option {
+	return func(p *httpPublisher) { p.kind = kind }
+}
+
 // NewPublisher returns an httpPublisher when url is set, otherwise a NoOpPublisher.
 // defaultExchange / defaultSymbol are stamped onto every payload that doesn't
 // carry its own (heartbeat, initial_balance, balance, session_stopped) so the
@@ -129,6 +146,7 @@ type httpPublisher struct {
 	defaultExchange string
 	defaultSymbol   string
 	environment     string
+	kind            string
 	client          *http.Client
 
 	// open is the last payload sent for each order not yet finished, used to
@@ -163,6 +181,7 @@ type sessionMetaPayload struct {
 	StrategyName string         `json:"strategy_name"`
 	Config       map[string]any `json:"config,omitempty"`
 	Environment  string         `json:"environment,omitempty"`
+	Kind         string         `json:"kind,omitempty"`
 }
 
 type orderPayload struct {
@@ -379,7 +398,7 @@ func (p *httpPublisher) PublishHeartbeat(meta HeartbeatMeta) {
 // the first order means the console never briefly shows the session as a bare
 // UUID. The server upserts, so re-sending on a reconnect is harmless.
 func (p *httpPublisher) PublishSessionMeta(name string, config map[string]any) {
-	if name == "" && len(config) == 0 && p.environment == "" {
+	if name == "" && len(config) == 0 && p.environment == "" && p.kind == "" {
 		return
 	}
 	p.send(&telemetryPayload{
@@ -391,6 +410,7 @@ func (p *httpPublisher) PublishSessionMeta(name string, config map[string]any) {
 			StrategyName: name,
 			Config:       config,
 			Environment:  p.environment,
+			Kind:         p.kind,
 		},
 	})
 }

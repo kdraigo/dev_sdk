@@ -164,8 +164,13 @@ func Open(ctx context.Context, v Venue, t orderplan.Ticket, o Options) (*Result,
 	} else if t.EntryType != orderplan.AtMarket {
 		return nil, errors.New("the ticket is incomplete: nothing placed")
 	}
-	if t.Qty <= 0 || t.Stop <= 0 || t.Target <= 0 || t.Leverage <= 0 {
+	// A manual ticket may come without its target, or without its stop when
+	// the order manager does not require one; every other ticket has both.
+	if t.Qty <= 0 || t.Leverage <= 0 || (!t.Manual && (t.Stop <= 0 || t.Target <= 0)) {
 		return nil, errors.New("the ticket is incomplete: nothing placed")
+	}
+	if limit && (t.Stop <= 0 || t.Target <= 0) {
+		return nil, errors.New("a limit entry needs both its stop and its target for now: nothing placed")
 	}
 	if o.FillWait <= 0 {
 		o.FillWait = defaultFillWait
@@ -290,6 +295,9 @@ func waitOrder(ctx context.Context, v Venue, venue, symbol string, qty float64, 
 func protect(ctx context.Context, v Venue, t orderplan.Ticket, exit types.OrderSide, o Options, res *Result) (*Result, error) {
 	// Protection is not given up because the caller went away.
 	ctx = context.WithoutCancel(ctx)
+	if t.Manual && (t.Stop <= 0 || t.Target <= 0) {
+		return protectPartly(ctx, v, t, exit, o, res)
+	}
 	legs, err := v.PlaceBracket(ctx, &types.BracketRequest{
 		Symbol: t.Symbol, Exchange: t.Venue, Side: exit, Quantity: res.Filled,
 		TakeProfitPrice: t.Target, StopPrice: t.Stop, Reason: o.Reason,
@@ -312,18 +320,61 @@ func protect(ctx context.Context, v Venue, t orderplan.Ticket, exit types.OrderS
 		}
 		err = errors.New("the venue answered without a stop leg")
 	}
+	return flatten(ctx, v, t, exit, o, res, "the stop and target", err)
+}
 
+// protectPartly places what a manual ticket asked for when it lacks a leg: a
+// stop alone, a target alone, or nothing. A stop that cannot be placed closes
+// the position, as with a full bracket.
+func protectPartly(ctx context.Context, v Venue, t orderplan.Ticket, exit types.OrderSide, o Options, res *Result) (*Result, error) {
+	if t.Stop <= 0 && t.Target <= 0 {
+		res.Notes = append(res.Notes, "placed without a stop or a target, as the order asked")
+		return res, nil
+	}
+	if t.Stop > 0 {
+		stop, err := v.PlaceOrder(ctx, &types.OrderRequest{
+			Symbol: t.Symbol, Exchange: t.Venue, Side: exit, Type: types.OrderTypeStopLoss, StopPrice: t.Stop, Quantity: res.Filled, ReduceOnly: true, Reason: o.Reason,
+		})
+		if err == nil && stop != nil {
+			res.StopID = stop.ID
+			res.Protected = true
+			res.Notes = append(res.Notes, "a stop without a target, as the order asked")
+			return res, nil
+		}
+		if err == nil {
+			err = errors.New("the venue answered without the stop")
+		}
+		return flatten(ctx, v, t, exit, o, res, "the stop", err)
+	}
+	// A target without a stop: the owner turned the stop requirement off.
+	target, err := v.PlaceOrder(ctx, &types.OrderRequest{
+		Symbol: t.Symbol, Exchange: t.Venue, Side: exit, Type: types.OrderTypeTakeProfitLimit, Price: t.Target, Quantity: res.Filled, ReduceOnly: true, Reason: o.Reason,
+	})
+	if err != nil || target == nil {
+		if err == nil {
+			err = errors.New("the venue answered without the target")
+		}
+		res.Notes = append(res.Notes, "open with no stop and no target: the target failed")
+		return res, fmt.Errorf("the target could not be placed (%v): the position is open with no stop and no target", err)
+	}
+	res.TargetID = target.ID
+	res.Notes = append(res.Notes, "a target without a stop, as the order asked")
+	return res, nil
+}
+
+// flatten closes what filled at market after its protection (what) failed.
+func flatten(ctx context.Context, v Venue, t orderplan.Ticket, exit types.OrderSide, o Options, res *Result, what string, err error) (*Result, error) {
 	closing, cerr := v.PlaceOrder(ctx, &types.OrderRequest{
 		Symbol: t.Symbol, Exchange: t.Venue, Side: exit, Type: types.OrderTypeMarket, Quantity: res.Filled, ReduceOnly: true, Reason: o.Reason,
 	})
 	if cerr != nil {
-		return res, fmt.Errorf("%w: %g %s on %s; the stop and target failed (%v) and closing at market failed too (%v): close it on the exchange now",
-			ErrUnprotected, res.Filled, t.Symbol, t.Venue, err, cerr)
+		return res, fmt.Errorf("%w: %g %s on %s; %s failed (%v) and closing at market failed too (%v): close it on the exchange now",
+			ErrUnprotected, res.Filled, t.Symbol, t.Venue, what, err, cerr)
 	}
 	res.Flattened = true
 	res.CloseID = closing.ID
 	res.Notes = append(res.Notes, "closed at market by order "+closing.ID)
-	return res, fmt.Errorf("the stop and target could not be placed (%v), so the position was closed at market", err)
+	return res, fmt.Errorf("%s could not be placed (%v), so the position was closed at market", what, err)
 }
 
 // positionOn is the open size on a contract (0 when flat), and its side.

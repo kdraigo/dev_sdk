@@ -89,6 +89,9 @@ type Account struct {
 	OpenPositions    int
 	PositionOnSymbol bool    // a position is already open on this contract
 	LossToday        float64 // realized loss today, as a positive number
+	// OrdersToday is how many positions were opened today (since 00:00 UTC).
+	// Only Limits.MaxOrdersPerDay reads it.
+	OrdersToday int
 }
 
 // Limits are the user's own, kept on their machine. None has a default: an
@@ -110,6 +113,43 @@ type Limits struct {
 	// MinStopGap is the nearest a stop may be to the entry, as a fraction. A
 	// stop inside the spread and the fees is a loss, not a protection.
 	MinStopGap float64
+
+	// The limits below are optional: their zero value turns them off.
+
+	// RiskPerMarket replaces RiskPerTrade for the contracts it names
+	// ("BTCUSDT": 2). A plan's own Risk can still only lower it.
+	RiskPerMarket map[string]float64
+	// MinRewardToRisk refuses a plan whose target pays less than this many
+	// times what the stop would lose (1.5 = 1.5R).
+	MinRewardToRisk float64
+	// MaxOrdersPerDay refuses a new position once this many were opened today.
+	MaxOrdersPerDay int
+	// Markets, when set, are the only contracts a position may open on.
+	Markets []string
+}
+
+// RiskFor is the most a trade on symbol may lose if its stop fills: the
+// market's own risk when RiskPerMarket names it, RiskPerTrade otherwise.
+func (l Limits) RiskFor(symbol string) float64 {
+	for k, v := range l.RiskPerMarket {
+		if strings.EqualFold(k, symbol) && v > 0 {
+			return v
+		}
+	}
+	return l.RiskPerTrade
+}
+
+// Allows reports whether Markets lets a position open on symbol.
+func (l Limits) Allows(symbol string) bool {
+	if len(l.Markets) == 0 {
+		return true
+	}
+	for _, s := range l.Markets {
+		if strings.EqualFold(s, symbol) {
+			return true
+		}
+	}
+	return false
 }
 
 // Check is one rule's verdict, in words the user reads on the ticket.
@@ -149,6 +189,10 @@ type Ticket struct {
 	Checks []Check `json:"checks"`
 	OK     bool    `json:"ok"`
 	Hash   string  `json:"hash"`
+
+	// Manual marks an order the user placed by hand (BuildManual): its stop
+	// or target may be 0, and no risk sized it.
+	Manual bool `json:"manual,omitempty"`
 }
 
 // Build sizes the plan and checks it. A ticket with OK false must not be
@@ -176,6 +220,9 @@ func Build(p Plan, m Market, a Account, l Limits) Ticket {
 		return t.finish(c)
 	}
 	if !c.add("market", m.Mark > 0 && m.TickSize > 0 && m.StepSize > 0, "the contract's price, tick size and quantity step are known") {
+		return t.finish(c)
+	}
+	if !marketAllowed(c, t.Symbol, l) {
 		return t.finish(c)
 	}
 
@@ -227,7 +274,7 @@ func Build(p Plan, m Market, a Account, l Limits) Ticket {
 
 	// Size from the risk: the quantity that loses Risk if the stop fills at
 	// its price. Capped by the position value limit, floored to the step.
-	risk := l.RiskPerTrade
+	risk := l.RiskFor(t.Symbol)
 	if p.Risk > 0 && p.Risk < risk {
 		risk = p.Risk
 	}
@@ -250,6 +297,9 @@ func Build(p Plan, m Market, a Account, l Limits) Ticket {
 		sizeDetail += fmt.Sprintf("; cut to the %.2f USDT position limit", l.MaxNotional)
 	}
 	c.add("size", t.Qty > 0 && t.Qty >= m.MinQty && (m.MinNotional <= 0 || t.Notional >= m.MinNotional), sizeDetail+minimums(m))
+	if l.MinRewardToRisk > 0 {
+		c.add("reward to risk", t.RewardRisk >= l.MinRewardToRisk, fmt.Sprintf("the target pays %.2fR (at least %.2fR)", t.RewardRisk, l.MinRewardToRisk))
+	}
 
 	// Leverage, margin and liquidation, on isolated margin, at the entry.
 	levOK := l.Leverage <= l.MaxLeverage && (m.MaxLeverage <= 0 || l.Leverage <= m.MaxLeverage) && l.Leverage >= 1
@@ -272,8 +322,24 @@ func Build(p Plan, m Market, a Account, l Limits) Ticket {
 	c.add("one position per contract", !a.PositionOnSymbol, "no position is open on "+t.Symbol+" yet")
 	c.add("open positions", a.OpenPositions < l.MaxOpenPositions, fmt.Sprintf("%d open, at most %d", a.OpenPositions, l.MaxOpenPositions))
 	c.add("daily loss", a.LossToday < l.MaxDailyLoss, fmt.Sprintf("%.2f USDT lost today, new positions stop at %.2f", a.LossToday, l.MaxDailyLoss))
+	ordersToday(c, a, l)
 
 	return t.finish(c)
+}
+
+// marketAllowed adds the Markets check when the limit is set.
+func marketAllowed(c *checks, symbol string, l Limits) bool {
+	if len(l.Markets) == 0 {
+		return true
+	}
+	return c.add("market allowed", l.Allows(symbol), fmt.Sprintf("%s is among your markets (%s)", symbol, strings.Join(l.Markets, ", ")))
+}
+
+// ordersToday adds the MaxOrdersPerDay check when the limit is set.
+func ordersToday(c *checks, a Account, l Limits) {
+	if l.MaxOrdersPerDay > 0 {
+		c.add("orders today", a.OrdersToday < l.MaxOrdersPerDay, fmt.Sprintf("%d opened today, at most %d", a.OrdersToday, l.MaxOrdersPerDay))
+	}
 }
 
 // Tolerance is how far the moment of placing may differ from the moment the
@@ -324,13 +390,16 @@ func Recheck(t Ticket, m Market, a Account, l Limits, tol Tolerance) []Check {
 	}
 	notional := t.Qty * price
 	risk := t.Qty * math.Abs(price-t.Stop)
-	c.add("size", notional <= l.MaxNotional*(1+tol.PriceDrift) && risk <= l.RiskPerTrade*(1+tol.RiskSlack),
-		fmt.Sprintf("worth %.2f USDT, %.2f USDT lost if the stop fills (limit %.2f, %.0f%% slack)", notional, risk, l.RiskPerTrade, 100*tol.RiskSlack))
+	limit := l.RiskFor(t.Symbol)
+	c.add("size", notional <= l.MaxNotional*(1+tol.PriceDrift) && risk <= limit*(1+tol.RiskSlack),
+		fmt.Sprintf("worth %.2f USDT, %.2f USDT lost if the stop fills (limit %.2f, %.0f%% slack)", notional, risk, limit, 100*tol.RiskSlack))
+	marketAllowed(c, t.Symbol, l)
 	c.add("leverage", t.Leverage <= l.MaxLeverage && (m.MaxLeverage <= 0 || t.Leverage <= m.MaxLeverage), fmt.Sprintf("%vx", t.Leverage))
 	c.add("margin", notional/t.Leverage <= a.Available, fmt.Sprintf("%.2f USDT of margin, %.2f USDT free", notional/t.Leverage, a.Available))
 	c.add("one position per contract", !a.PositionOnSymbol, "no position is open on "+t.Symbol+" yet")
 	c.add("open positions", a.OpenPositions < l.MaxOpenPositions, fmt.Sprintf("%d open, at most %d", a.OpenPositions, l.MaxOpenPositions))
 	c.add("daily loss", a.LossToday < l.MaxDailyLoss, fmt.Sprintf("%.2f USDT lost today", a.LossToday))
+	ordersToday(c, a, l)
 	return c.list
 }
 

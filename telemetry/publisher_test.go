@@ -352,3 +352,26 @@ func TestTelemetryEndpoint(t *testing.T) {
 		}
 	}
 }
+
+// session_meta says what the session is when WithKind set it, and nothing
+// (an algorithm, for the platform) when not.
+func TestPublishSessionMeta_SendsTheKind(t *testing.T) {
+	p, got := capture(t)
+	WithKind(KindOrderManager)(p)
+	p.PublishSessionMeta("Order manager", nil)
+	select {
+	case m := <-got:
+		if m.EventType != "session_meta" || m.Meta == nil || m.Meta.Kind != KindOrderManager {
+			t.Fatalf("meta = %+v, want kind %q", m.Meta, KindOrderManager)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no session_meta received")
+	}
+
+	p, got = capture(t)
+	p.PublishSessionMeta("A bot", nil)
+	m := <-got
+	if m.Meta == nil || m.Meta.Kind != "" {
+		t.Fatalf("kind = %q, want none", m.Meta.Kind)
+	}
+}
