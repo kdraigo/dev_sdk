@@ -85,6 +85,14 @@ type TradePlan struct {
 	Checked    map[string]time.Time  `json:"checked,omitempty"`
 	Triggered  string                `json:"triggered,omitempty"`
 
+	// StopRules move the stop on events (Milestone 3a); StopState is each
+	// rule's state, in the order of rules(): "" waiting, "due", "done" or
+	// "skipped". InitStop is the stop the order was placed with, which +kR
+	// is measured from.
+	StopRules []orderplan.StopRule `json:"stop_rules,omitempty"`
+	StopState []string             `json:"stop_state,omitempty"`
+	InitStop  float64              `json:"init_stop,omitempty"`
+
 	// Tries counts the failed rounds of the step it is on.
 	Tries int `json:"tries,omitempty"`
 }
@@ -241,7 +249,7 @@ func (e *Executor) rest(id, source string, t orderplan.Ticket, res *orderexec.Re
 		ID: id, Venue: t.Venue, Symbol: t.Symbol, Side: t.Side, EntryID: res.EntryID, StopID: res.StopID,
 		Qty: t.Qty, Entry: t.Entry, Stop: t.Stop, Target: t.Target, Targets: t.Targets, StopToEntry: t.StopToEntry,
 		TickSize: t.TickSize, StepSize: t.StepSize, Placed: now, Expires: expiryOf(t.Conditions, now), Source: source,
-		Conditions: t.Conditions,
+		Conditions: t.Conditions, StopRules: t.StopRules, InitStop: t.Stop,
 	}
 	startConditions(&p, orderplan.OnEntry, now)
 	if t.EntryType != orderplan.AtLimit {
@@ -507,7 +515,7 @@ func targetsText(p TradePlan) string {
 }
 
 // followOpen does one step for an open position: what its targets did, the
-// stop to the entry after the first, the targets not placed yet, and once the
+// targets not placed yet, its conditions and stop rules, and once the
 // position is closed, the exits left resting.
 func (e *Executor) followOpen(ctx context.Context, v orderexec.Venue, p TradePlan) (bool, error) {
 	h, _, exits, err := orderexec.Holdings(ctx, v, p.Venue, p.Symbol)
@@ -580,77 +588,12 @@ func (e *Executor) followOpen(ctx context.Context, v orderexec.Venue, p TradePla
 			break
 		}
 	}
-	if p.Triggered != "" || p.hasConditions(orderplan.OnPosition) {
+	if p.Triggered != "" || p.hasConditions(orderplan.OnPosition) || p.pendingCloseRules() {
 		if acted, err := e.positionCondition(ctx, v, &p, h, exits); acted || err != nil {
 			return true, err
 		}
 	}
-	if p.StopToEntry && !p.StopMoved && len(p.Done) > 0 {
-		moved, err := e.stopToEntry(ctx, v, &p, h, exits)
-		return changed || moved, err
-	}
-	return changed, nil
+	moved, err := e.stopRules(ctx, v, &p, h, exits)
+	return changed || moved, err
 }
 
-// stopToEntry moves the stop to the entry for what is left, once the first
-// target filled. A stop at or past the entry already stays; with the price
-// back at the entry the stop stays where it is (a stop there would fire at
-// once).
-func (e *Executor) stopToEntry(ctx context.Context, v orderexec.Venue, p *TradePlan, h *orderplan.Held, exits []*types.Order) (bool, error) {
-	entry := p.AvgEntry
-	if entry <= 0 {
-		entry = h.Entry
-	}
-	tick := p.TickSize
-	var stops []*types.Order
-	for _, x := range exits {
-		if isStopOrder(x) {
-			stops = append(stops, x)
-		}
-	}
-	long := p.Side == orderplan.Long
-	c, err := v.Contract(ctx, p.Venue, p.Symbol)
-	if err != nil {
-		return false, e.retry(*p, fmt.Errorf("the stop to the entry: the price could not be read: %w", err))
-	}
-	if tick <= 0 {
-		tick = c.TickSize
-	}
-	trigger := entry
-	if tick > 0 {
-		trigger = math.Round(entry/tick) * tick
-	}
-	for _, s := range stops {
-		if (long && s.StopPrice >= trigger) || (!long && s.StopPrice <= trigger) {
-			p.StopMoved = true
-			return true, e.plans.put(*p)
-		}
-	}
-	if (long && c.Mark <= trigger) || (!long && c.Mark >= trigger) {
-		p.StopMoved = true
-		e.logf("orders: the first target on %s filled, but the price %g is back at the entry %g: the stop stays where it is", p.Symbol, c.Mark, trigger)
-		return true, e.plans.put(*p)
-	}
-	stop, err := v.PlaceOrder(context.WithoutCancel(ctx), &types.OrderRequest{
-		Symbol: p.Symbol, Exchange: p.Venue, Side: exitSide(p.Side), Type: types.OrderTypeStopLoss, StopPrice: trigger, Quantity: h.Qty, ReduceOnly: true,
-		Reason: map[string]any{"source": p.Source, "plan": p.ID, "action": "stop_to_entry"},
-	})
-	if err != nil || stop == nil {
-		if err == nil {
-			err = errors.New("no order in the answer")
-		}
-		return false, e.retry(*p, fmt.Errorf("the stop to the entry %g could not be placed (%v): the old stop stays", trigger, err))
-	}
-	ids := []string{stop.ID}
-	for _, s := range stops {
-		if err := takeBack(ctx, v, p.Venue, p.Symbol, s.ID); err != nil {
-			e.logf("orders: the old stop %s on %s could not be taken back (%v): two stops rest, and the nearer fires first", s.ID, p.Symbol, err)
-			continue
-		}
-		ids = append(ids, s.ID)
-	}
-	p.StopID, p.Stop, p.StopMoved, p.Tries = stop.ID, trigger, true, 0
-	e.track(ctx, v, p.Venue, p.Symbol, ids...)
-	e.logf("orders: the first target on %s filled: the stop moved to the entry %g for the %g left", p.Symbol, trigger, h.Qty)
-	return true, e.plans.put(*p)
-}

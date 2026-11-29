@@ -110,6 +110,8 @@ type PlanRequest struct {
 	// Conditions cancel the resting entry or close the position on a bar's
 	// close, or cancel the entry at a time.
 	Conditions []orderplan.Condition `json:"conditions,omitempty"`
+	// StopRules move the stop on events (Milestone 3a).
+	StopRules []orderplan.StopRule `json:"stop_rules,omitempty"`
 }
 
 // builds is what an event asks the order manager to build: a "build" event,

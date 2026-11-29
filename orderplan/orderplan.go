@@ -71,6 +71,8 @@ type Plan struct {
 	StopToEntry bool
 	// Conditions are rules the order manager checks on closed bars.
 	Conditions []Condition
+	// StopRules move the stop on events (a target, a price, a bar's close).
+	StopRules []StopRule
 }
 
 // Market is the contract's rules and price now, read from the exchange.
@@ -213,6 +215,9 @@ type Ticket struct {
 	// Conditions cancel the resting entry or close the position on a bar's
 	// close (or a time); the order manager checks them.
 	Conditions []Condition `json:"conditions,omitempty"`
+	// StopRules move the stop when a target fills, the price reaches a level
+	// or a bar closes beyond one; the order manager follows them.
+	StopRules []StopRule `json:"stop_rules,omitempty"`
 }
 
 // Build sizes the plan and checks it. A ticket with OK false must not be
@@ -293,6 +298,7 @@ func Build(p Plan, m Market, a Account, l Limits) Ticket {
 	c.add("stop distance", stopGap >= l.MinStopGap && t.Stop != t.Price, fmt.Sprintf("the stop is %.2f%% from the entry (at least %.2f%%)", 100*stopGap, 100*l.MinStopGap))
 	targetSides(c, &t, m)
 	checkConditions(c, &t, p.Conditions, m)
+	checkStopRules(c, &t, p.StopRules, m)
 	if !c.ok() {
 		return t.finish(c)
 	}
@@ -458,7 +464,7 @@ func Hash(t Ticket) string {
 		"v1", t.Venue, t.Symbol, string(t.Side), string(t.EntryType), fmtStep(t.Entry, t.TickSize),
 		fmtStep(t.Qty, t.StepSize), fmtStep(t.Stop, t.TickSize), fmtStep(t.Target, t.TickSize),
 		strconv.FormatFloat(t.Leverage, 'f', -1, 64), fmtStep(t.Mark, t.TickSize),
-	}, "|") + targetsHash(t) + conditionsHash(t)
+	}, "|") + targetsHash(t) + conditionsHash(t) + stopRulesHash(t)
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
 }
@@ -488,6 +494,7 @@ func VerifyShape(t Ticket) []Check {
 		c.add("targets", ok && math.Abs(sum-t.Qty) <= t.StepSize/2, "the targets are in order away from the entry and their parts add up to the size")
 	}
 	conditionsShape(c, t)
+	stopRulesShape(c, t)
 	c.add("checks", Passed(t.Checks), "every check passed when the ticket was built")
 	return c.list
 }

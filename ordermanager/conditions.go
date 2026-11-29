@@ -37,18 +37,28 @@ func (e *Executor) conditionsRefusal(n int) string {
 }
 
 // startConditions sets where each timeframe's bars start counting: the bars
-// that closed before now do not count.
+// that closed before now do not count. On the position, the stop rules on a
+// bar's close count from now too.
 func startConditions(p *TradePlan, applies string, now time.Time) {
 	p.Checked = nil
-	for _, c := range p.Conditions {
-		if c.Applies != applies || (c.Kind != orderplan.CloseAbove && c.Kind != orderplan.CloseBelow) {
-			continue
-		}
-		if d, ok := orderplan.TimeframeOf(c.Timeframe); ok {
+	start := func(tf string) {
+		if d, ok := orderplan.TimeframeOf(tf); ok {
 			if p.Checked == nil {
 				p.Checked = map[string]time.Time{}
 			}
-			p.Checked[c.Timeframe] = now.Truncate(d)
+			p.Checked[tf] = now.Truncate(d)
+		}
+	}
+	for _, c := range p.Conditions {
+		if c.Applies == applies && (c.Kind == orderplan.CloseAbove || c.Kind == orderplan.CloseBelow) {
+			start(c.Timeframe)
+		}
+	}
+	if applies == orderplan.OnPosition {
+		for _, r := range p.rules() {
+			if r.On == orderplan.OnBarClose {
+				start(r.Timeframe)
+			}
 		}
 	}
 }
@@ -66,13 +76,24 @@ func expiryOf(conds []orderplan.Condition, placed time.Time) time.Time {
 
 // met reads the bars that closed since the plan's conditions on applies were
 // last checked and gives the first condition a close went beyond, in words
-// with its bar ("" when none). It records in p how far the bars were read
-// (moved: it read further).
+// with its bar ("" when none). On the position, the same bars make the stop
+// rules waiting for a close due. It records in p how far the bars were read
+// (moved: it read further, or a rule became due).
 func (e *Executor) met(ctx context.Context, v orderexec.Venue, p *TradePlan, applies string) (why string, moved bool, err error) {
 	byTF := map[string][]orderplan.Condition{}
 	for _, c := range p.Conditions {
 		if c.Applies == applies && (c.Kind == orderplan.CloseAbove || c.Kind == orderplan.CloseBelow) {
 			byTF[c.Timeframe] = append(byTF[c.Timeframe], c)
+		}
+	}
+	if applies == orderplan.OnPosition {
+		st := p.stopStates()
+		for i, r := range p.rules() {
+			if r.On == orderplan.OnBarClose && st[i] == "" {
+				if _, ok := byTF[r.Timeframe]; !ok {
+					byTF[r.Timeframe] = nil
+				}
+			}
 		}
 	}
 	if len(byTF) == 0 {
@@ -111,6 +132,9 @@ func (e *Executor) met(ctx context.Context, v orderexec.Venue, p *TradePlan, app
 		for _, b := range bars {
 			if b == nil || !b.CloseTime.After(last) || b.CloseTime.After(boundary) {
 				continue
+			}
+			if applies == orderplan.OnPosition && e.closeRulesMet(p, tf, b) {
+				moved = true
 			}
 			for _, c := range byTF[tf] {
 				if (c.Kind == orderplan.CloseAbove && b.Close > c.Price) || (c.Kind == orderplan.CloseBelow && b.Close < c.Price) {

@@ -45,6 +45,9 @@ type ManualOrder struct {
 	// Conditions cancel the resting entry or close the position on a bar's
 	// close, or cancel the entry at a time (Milestone 2c).
 	Conditions []orderplan.Condition `json:"conditions,omitempty"`
+	// StopRules move the stop when a target fills, the price reaches a level
+	// or a bar closes beyond one (Milestone 3a).
+	StopRules []orderplan.StopRule `json:"stop_rules,omitempty"`
 }
 
 // ActNowRequest is an "action" event: the user's own close, cancel, or move of
@@ -153,6 +156,9 @@ func (e *Executor) placeManual(ctx context.Context, r ManualRequest) (string, ma
 	if msg := e.conditionsRefusal(len(o.Conditions)); msg != "" {
 		return RequestRefused, manualDoc{Error: msg}
 	}
+	if msg := e.stopRulesRefusal(len(o.StopRules)); msg != "" {
+		return RequestRefused, manualDoc{Error: msg}
+	}
 	v, err := e.venues(ctx, pair)
 	if err != nil {
 		return RequestFailed, manualDoc{Error: fmt.Sprintf("%s: %v", e.cfg.Venue, err)}
@@ -167,6 +173,7 @@ func (e *Executor) placeManual(ctx context.Context, r ManualRequest) (string, ma
 	t := orderplan.BuildManual(orderplan.Manual{
 		Venue: o.Venue, Symbol: pair, Side: orderplan.Side(o.Side), EntryType: orderplan.EntryType(o.EntryType),
 		Entry: o.Entry, Qty: o.Qty, Stop: o.Stop, Target: o.Target, Leverage: o.Leverage, Targets: o.Targets, StopToEntry: o.StopToEntry, Conditions: o.Conditions,
+		StopRules: o.StopRules,
 	}, m, a, e.cfg.Limits.Plan(), e.cfg.StopRequired())
 	if !t.OK {
 		return RequestRefused, manualDoc{Ticket: &t, Error: "the order did not pass its checks, so nothing was placed:\n" + failedChecks(t.Checks)}
@@ -272,7 +279,9 @@ type RestingState struct {
 	Targets []orderplan.TargetLeg `json:"targets,omitempty"`
 	// Conditions cancel it, or close its position (Milestone 2c).
 	Conditions []orderplan.Condition `json:"conditions,omitempty"`
-	Expires    time.Time             `json:"expires"`
+	// StopRules move the stop once it filled (Milestone 3a).
+	StopRules []orderplan.StopRule `json:"stop_rules,omitempty"`
+	Expires   time.Time            `json:"expires"`
 }
 
 // PositionState is one open position.
@@ -301,6 +310,11 @@ type PositionState struct {
 	StopMoved    bool `json:"stop_moved,omitempty"`
 	// Conditions close the position at market on a bar's close.
 	Conditions []orderplan.Condition `json:"conditions,omitempty"`
+	// StopRules move the stop on events (StopToEntry is the first when set),
+	// and StopRulesState is each one's state: "" waiting, "due" (its event
+	// came, the move waits for the price), "done" or "skipped".
+	StopRules      []orderplan.StopRule `json:"stop_rules,omitempty"`
+	StopRulesState []string             `json:"stop_rules_state,omitempty"`
 }
 
 // TargetState is one resting target of a position.
@@ -369,7 +383,7 @@ func (e *Executor) State(ctx context.Context) (ManagerState, error) {
 				continue
 			}
 			s.Resting = append(s.Resting, RestingState{ID: p.ID, Symbol: sym, Side: string(p.Side), EntryID: p.EntryID, StopID: p.StopID,
-				Qty: p.Qty, Entry: p.Entry, Stop: p.Stop, Target: p.Target, Targets: p.Targets, Conditions: p.Conditions, Expires: p.Expires})
+				Qty: p.Qty, Entry: p.Entry, Stop: p.Stop, Target: p.Target, Targets: p.Targets, Conditions: p.Conditions, StopRules: p.rules(), Expires: p.Expires})
 		}
 	}
 	unrealized := 0.0
@@ -389,6 +403,9 @@ func (e *Executor) State(ctx context.Context) (ManagerState, error) {
 				if c.Applies == orderplan.OnPosition {
 					ps.Conditions = append(ps.Conditions, c)
 				}
+			}
+			if rules := pl.rules(); len(rules) > 0 {
+				ps.StopRules, ps.StopRulesState = rules, pl.stopStates()
 			}
 		}
 		s.Positions = append(s.Positions, ps)

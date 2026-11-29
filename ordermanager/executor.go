@@ -499,6 +499,9 @@ func (e *Executor) build(ctx context.Context, r BuildRequest) (string, requestDo
 	if msg := e.conditionsRefusal(len(p.Conditions)); msg != "" {
 		return RequestRefused, requestDoc{Error: msg}
 	}
+	if msg := e.stopRulesRefusal(len(p.StopRules)); msg != "" {
+		return RequestRefused, requestDoc{Error: msg}
+	}
 	if p.Venue != e.cfg.Venue {
 		return RequestRefused, requestDoc{Error: fmt.Sprintf("the drawing is on a %s chart, and this order manager trades %s", p.Venue, e.cfg.Venue)}
 	}
@@ -516,6 +519,7 @@ func (e *Executor) build(ctx context.Context, r BuildRequest) (string, requestDo
 	t := orderplan.Build(orderplan.Plan{
 		Venue: p.Venue, Symbol: p.Pair, Side: p.Side, EntryType: p.EntryType,
 		Entry: p.Entry, Stop: p.Stop, Target: p.Target, Risk: p.Risk, Targets: p.Targets, StopToEntry: p.StopToEntry, Conditions: p.Conditions,
+		StopRules: p.StopRules,
 	}, m, a, e.cfg.Limits.Plan())
 	if !t.OK {
 		return RequestRefused, requestDoc{Ticket: &t, Error: "the order did not pass its checks, so nothing was proposed:\n" + failedChecks(t.Checks)}

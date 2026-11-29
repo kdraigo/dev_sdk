@@ -27,6 +27,8 @@ type Manual struct {
 	StopToEntry bool
 	// Conditions are rules the order manager checks on closed bars.
 	Conditions []Condition
+	// StopRules move the stop on events (a target, a price, a bar's close).
+	StopRules []StopRule
 }
 
 // BuildManual checks an order placed by hand and gives its ticket, marked
@@ -115,6 +117,7 @@ func BuildManual(o Manual, m Market, a Account, l Limits, requireStop bool) Tick
 	}
 	targetSides(c, &t, m)
 	checkConditions(c, &t, o.Conditions, m)
+	checkStopRules(c, &t, o.StopRules, m)
 	if !c.ok() {
 		return t.finish(c)
 	}
