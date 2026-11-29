@@ -119,18 +119,20 @@ func TestStopRules_WaitsWithinTheGap(t *testing.T) {
 }
 
 // With the price back at the entry when target 1 fills, the stop stays (a stop
-// there would fire at once), and the rule is not tried again.
-func TestStopRules_SkippedWhenThePriceIsBack(t *testing.T) {
+// there would fire at once) and the rule waits; once the price is away again,
+// the stop moves (since 3b: the 3a real test T8 skipped it for good).
+func TestStopRules_WaitsWhileThePriceIsBack(t *testing.T) {
 	e, srv, x, book := binanceManager(t)
 	openRuled(t, e, srv, x, t1ToEntry)
 	fill1(x, 64900, stopAt("sl-2", 64000))
 	e.FollowPlans(context.Background())
 	assert.Len(t, x.placed, 5)
-	assert.Equal(t, []string{ruleSkipped}, book.List()[0].StopState)
+	assert.Equal(t, []string{ruleDue}, book.List()[0].StopState)
 
 	x.mark = 66200
 	e.FollowPlans(context.Background())
-	assert.Len(t, x.placed, 5, "not tried again")
+	assert.Equal(t, "SELL STOP 0.01 @ 65000", x.placed[len(x.placed)-1])
+	assert.Equal(t, []string{ruleDone}, book.List()[0].StopState)
 }
 
 // A stop already there (or past it) is left as it is: only tighter.

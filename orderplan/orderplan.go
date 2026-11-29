@@ -73,6 +73,8 @@ type Plan struct {
 	Conditions []Condition
 	// StopRules move the stop on events (a target, a price, a bar's close).
 	StopRules []StopRule
+	// Trail moves the stop after each closed bar once it started.
+	Trail *Trail
 }
 
 // Market is the contract's rules and price now, read from the exchange.
@@ -218,6 +220,9 @@ type Ticket struct {
 	// StopRules move the stop when a target fills, the price reaches a level
 	// or a bar closes beyond one; the order manager follows them.
 	StopRules []StopRule `json:"stop_rules,omitempty"`
+	// Trail moves the stop after each closed bar of its timeframe once it
+	// started; the order manager follows it.
+	Trail *Trail `json:"trail,omitempty"`
 }
 
 // Build sizes the plan and checks it. A ticket with OK false must not be
@@ -299,6 +304,7 @@ func Build(p Plan, m Market, a Account, l Limits) Ticket {
 	targetSides(c, &t, m)
 	checkConditions(c, &t, p.Conditions, m)
 	checkStopRules(c, &t, p.StopRules, m)
+	checkTrail(c, &t, p.Trail, m, l)
 	if !c.ok() {
 		return t.finish(c)
 	}
@@ -464,7 +470,7 @@ func Hash(t Ticket) string {
 		"v1", t.Venue, t.Symbol, string(t.Side), string(t.EntryType), fmtStep(t.Entry, t.TickSize),
 		fmtStep(t.Qty, t.StepSize), fmtStep(t.Stop, t.TickSize), fmtStep(t.Target, t.TickSize),
 		strconv.FormatFloat(t.Leverage, 'f', -1, 64), fmtStep(t.Mark, t.TickSize),
-	}, "|") + targetsHash(t) + conditionsHash(t) + stopRulesHash(t)
+	}, "|") + targetsHash(t) + conditionsHash(t) + stopRulesHash(t) + trailHash(t)
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
 }
@@ -495,6 +501,7 @@ func VerifyShape(t Ticket) []Check {
 	}
 	conditionsShape(c, t)
 	stopRulesShape(c, t)
+	trailShape(c, t)
 	c.add("checks", Passed(t.Checks), "every check passed when the ticket was built")
 	return c.list
 }

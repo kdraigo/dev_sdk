@@ -93,6 +93,18 @@ type TradePlan struct {
 	StopState []string             `json:"stop_state,omitempty"`
 	InitStop  float64              `json:"init_stop,omitempty"`
 
+	// Trail moves the stop on closed bars (Milestone 3b): TrailFrom is when it
+	// started (zero: not yet), TrailBest the best price since (the highest for
+	// a long), TrailChecked the close of the last bar it read, TrailLevel
+	// where it last wanted the stop, and TrailDue that the move is still to
+	// make.
+	Trail        *orderplan.Trail `json:"trail,omitempty"`
+	TrailFrom    time.Time        `json:"trail_from,omitzero"`
+	TrailBest    float64          `json:"trail_best,omitempty"`
+	TrailChecked time.Time        `json:"trail_checked,omitzero"`
+	TrailLevel   float64          `json:"trail_level,omitempty"`
+	TrailDue     bool             `json:"trail_due,omitempty"`
+
 	// Tries counts the failed rounds of the step it is on.
 	Tries int `json:"tries,omitempty"`
 }
@@ -249,7 +261,7 @@ func (e *Executor) rest(id, source string, t orderplan.Ticket, res *orderexec.Re
 		ID: id, Venue: t.Venue, Symbol: t.Symbol, Side: t.Side, EntryID: res.EntryID, StopID: res.StopID,
 		Qty: t.Qty, Entry: t.Entry, Stop: t.Stop, Target: t.Target, Targets: t.Targets, StopToEntry: t.StopToEntry,
 		TickSize: t.TickSize, StepSize: t.StepSize, Placed: now, Expires: expiryOf(t.Conditions, now), Source: source,
-		Conditions: t.Conditions, StopRules: t.StopRules, InitStop: t.Stop,
+		Conditions: t.Conditions, StopRules: t.StopRules, InitStop: t.Stop, Trail: t.Trail,
 	}
 	startConditions(&p, orderplan.OnEntry, now)
 	if t.EntryType != orderplan.AtLimit {
@@ -515,7 +527,7 @@ func targetsText(p TradePlan) string {
 }
 
 // followOpen does one step for an open position: what its targets did, the
-// targets not placed yet, its conditions and stop rules, and once the
+// targets not placed yet, its conditions, stop rules and trail, and once the
 // position is closed, the exits left resting.
 func (e *Executor) followOpen(ctx context.Context, v orderexec.Venue, p TradePlan) (bool, error) {
 	h, _, exits, err := orderexec.Holdings(ctx, v, p.Venue, p.Symbol)
@@ -596,4 +608,3 @@ func (e *Executor) followOpen(ctx context.Context, v orderexec.Venue, p TradePla
 	moved, err := e.stopRules(ctx, v, &p, h, exits)
 	return changed || moved, err
 }
-

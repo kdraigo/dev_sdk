@@ -29,6 +29,8 @@ type Manual struct {
 	Conditions []Condition
 	// StopRules move the stop on events (a target, a price, a bar's close).
 	StopRules []StopRule
+	// Trail moves the stop after each closed bar once it started.
+	Trail *Trail
 }
 
 // BuildManual checks an order placed by hand and gives its ticket, marked
@@ -118,6 +120,7 @@ func BuildManual(o Manual, m Market, a Account, l Limits, requireStop bool) Tick
 	targetSides(c, &t, m)
 	checkConditions(c, &t, o.Conditions, m)
 	checkStopRules(c, &t, o.StopRules, m)
+	checkTrail(c, &t, o.Trail, m, l)
 	if !c.ok() {
 		return t.finish(c)
 	}

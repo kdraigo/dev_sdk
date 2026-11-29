@@ -82,8 +82,8 @@ func TestBuildManual_StopRulesRefused(t *testing.T) {
 			o.StopRules = []StopRule{{On: OnBarClose, Timeframe: "3m", Kind: CloseAbove, Price: 101000, To: ToEntry}}
 		}, "stop rule 1"},
 		"an unknown event": {func(o *Manual) { o.StopRules = []StopRule{{On: "time", To: ToEntry}} }, "stop rule 1"},
-		"an unknown place":  {func(o *Manual) { o.StopRules = []StopRule{{On: OnTargetFill, Target: 1, To: "liquidation"}} }, "stop rule 1"},
-		"+R too far":        {func(o *Manual) { o.StopRules = []StopRule{{On: OnPriceReach, R: 25, To: ToEntry}} }, "stop rule 1"},
+		"an unknown place": {func(o *Manual) { o.StopRules = []StopRule{{On: OnTargetFill, Target: 1, To: "liquidation"}} }, "stop rule 1"},
+		"+R too far":       {func(o *Manual) { o.StopRules = []StopRule{{On: OnPriceReach, R: 25, To: ToEntry}} }, "stop rule 1"},
 		"too many": {func(o *Manual) {
 			o.StopRules = append(o.StopRules, StopRule{On: OnTargetFill, Target: 1, To: ToEntryFees})
 		}, "stop rules"},

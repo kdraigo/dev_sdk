@@ -112,6 +112,8 @@ type PlanRequest struct {
 	Conditions []orderplan.Condition `json:"conditions,omitempty"`
 	// StopRules move the stop on events (Milestone 3a).
 	StopRules []orderplan.StopRule `json:"stop_rules,omitempty"`
+	// Trail moves the stop after each closed bar once it started (3b).
+	Trail *orderplan.Trail `json:"trail,omitempty"`
 }
 
 // builds is what an event asks the order manager to build: a "build" event,

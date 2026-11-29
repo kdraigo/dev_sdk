@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/kdraigo/dev_sdk/orderexec"
@@ -17,13 +18,16 @@ import (
 // bar closes beyond one: the bars are read with the conditions'), then due
 // until the stop is moved. Every move:
 //   - only tightens the stop (a stop already there or past it is left as it is);
-//   - keeps min_stop_gap from the price: nearer, it waits for the price to move
-//     away; with the price back at or past the new level, the rule is skipped
-//     and the stop stays (a stop there would fire at once);
+//   - keeps min_stop_gap from the price: nearer, or with the price back at or
+//     past the new level, it waits for the price to move away (since 3b; it
+//     was skipped before), tried again each round;
 //   - places the new stop first, reads it back, then takes the old one back.
-// Of the rules due in one round, the tightest moves the stop, once.
+// The trail (3b, trail.go) wants a level after each closed bar of its
+// timeframe. Of the rules due and the trail in one round, the tightest moves
+// the stop, once.
 
-// The states of a stop rule, beside "" (waiting for its event).
+// The states of a stop rule, beside "" (waiting for its event). A rule is
+// skipped only when where it moves the stop cannot be told on the plan.
 const (
 	ruleDue     = "due"
 	ruleDone    = "done"
@@ -125,11 +129,12 @@ func (e *Executor) closeRulesMet(p *TradePlan, tf string, b *types.Candle) bool 
 	return moved
 }
 
-// stopRules does one round of the plan's stop rules: the events come, and the
-// stop moves for the rules due. p is updated and written down when it changed.
+// stopRules does one round of the plan's stop rules and trail: the events
+// come, the trail steps on its bars, and the stop moves for what is due. p is
+// updated and written down when it changed.
 func (e *Executor) stopRules(ctx context.Context, v orderexec.Venue, p *TradePlan, h *orderplan.Held, exits []*types.Order) (bool, error) {
 	rules := p.rules()
-	if len(rules) == 0 || h == nil {
+	if (len(rules) == 0 && p.Trail == nil) || h == nil {
 		return false, nil
 	}
 	p.stopStateFor(len(rules))
@@ -137,7 +142,7 @@ func (e *Executor) stopRules(ctx context.Context, v orderexec.Venue, p *TradePla
 	entry := p.fillPrice(h)
 	changed := false
 
-	// The mark, read once a round and only when a rule needs it.
+	// The mark, read once a round and only when a rule or the trail needs it.
 	mark := 0.0
 	readMark := func() (float64, error) {
 		if mark > 0 {
@@ -185,13 +190,21 @@ func (e *Executor) stopRules(ctx context.Context, v orderexec.Venue, p *TradePla
 			}
 		}
 	}
+	// The trail: started, and stepped on each closed bar.
+	if p.Trail != nil {
+		stepped, err := e.trailStep(ctx, v, p, entry, readMark)
+		changed = changed || stepped
+		if err != nil {
+			return changed, e.retry(*p, err)
+		}
+	}
 	var due []int
 	for i := range rules {
 		if p.StopState[i] == ruleDue {
 			due = append(due, i)
 		}
 	}
-	if len(due) == 0 {
+	if len(due) == 0 && !p.TrailDue {
 		return put()
 	}
 
@@ -219,6 +232,9 @@ func (e *Executor) stopRules(ctx context.Context, v orderexec.Venue, p *TradePla
 		cur = p.Stop
 	}
 	gap := e.cfg.Limits.Plan().MinStopGap
+	tooNear := func(lvl float64) bool { // within the gap of the price, or past it
+		return (long && lvl > m*(1-gap)) || (!long && lvl < m*(1+gap))
+	}
 	levels := map[int]float64{}
 	best := 0.0
 	for _, i := range due {
@@ -231,16 +247,35 @@ func (e *Executor) stopRules(ctx context.Context, v orderexec.Venue, p *TradePla
 		case cur > 0 && !tighter(lvl, cur):
 			// The stop is there or past it already.
 			p.StopState[i], changed = ruleDone, true
-		case (long && lvl >= m) || (!long && lvl <= m):
-			p.StopState[i], changed = ruleSkipped, true
-			e.logf("orders: %s on %s: the price %g is back at or past %g, so the stop stays at %g", r.Text(), p.Symbol, m, lvl, cur)
-		case (long && lvl > m*(1-gap)) || (!long && lvl < m*(1+gap)):
-			// Too near the price for now: tried again each round.
+		case tooNear(lvl):
+			// Too near the price for now, or the price is back past it: it waits
+			// for room, tried again each round.
 		default:
 			levels[i] = lvl
 			if best == 0 || tighter(lvl, best) {
 				best = lvl
 			}
+		}
+	}
+	trailIn := false
+	if p.TrailDue {
+		lvl := p.TrailLevel
+		step := math.Max(p.TickSize, trailMinStep*m)
+		switch {
+		case cur > 0 && !tighter(lvl, cur):
+			// The stop is there or past it already.
+		case cur > 0 && math.Abs(lvl-cur) < step-1e-12:
+			// A step too small for an order.
+		case tooNear(lvl):
+			e.logf("orders: the trail on %s: %g is within %.2f%% of the price %g: this bar's step is skipped", p.Symbol, lvl, 100*gap, m)
+		default:
+			trailIn = true
+			if best == 0 || tighter(lvl, best) {
+				best = lvl
+			}
+		}
+		if !trailIn {
+			p.TrailDue, changed = false, true
 		}
 	}
 	if best == 0 {
@@ -252,14 +287,18 @@ func (e *Executor) stopRules(ctx context.Context, v orderexec.Venue, p *TradePla
 			why = append(why, rules[i].Text())
 		}
 	}
+	if trailIn && !tighter(p.TrailLevel, best) {
+		why = append(why, p.Trail.Text(p.Side))
+	}
 	if err := e.moveStop(ctx, v, p, h, stops, best, strings.Join(why, "; ")); err != nil {
 		return true, err
 	}
 	for _, i := range due {
-		if lvl, ok := levels[i]; ok && !tighter(lvl, best) {
+		if _, ok := levels[i]; ok {
 			p.StopState[i] = ruleDone
 		}
 	}
+	p.TrailDue = false
 	p.syncStopMoved()
 	return true, e.plans.put(*p)
 }

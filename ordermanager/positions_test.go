@@ -124,7 +124,7 @@ func TestLadder_StopFires(t *testing.T) {
 }
 
 // The price is back at the entry when the first target fills: a stop there
-// would fire at once, so it stays where it is.
+// would fire at once, so it stays where it is until the price is away again.
 func TestLadder_PriceBackAtTheEntry(t *testing.T) {
 	e, _, x, book := openLadder(t)
 	x.mark = 64900
@@ -134,7 +134,12 @@ func TestLadder_PriceBackAtTheEntry(t *testing.T) {
 	e.FollowPlans(context.Background())
 	assert.Len(t, x.placed, 5)
 	assert.Empty(t, x.cancelled)
-	assert.True(t, book.List()[0].StopMoved, "not tried again")
+	assert.False(t, book.List()[0].StopMoved, "it waits for room (since 3b; it was skipped before)")
+
+	x.mark = 65200
+	e.FollowPlans(context.Background())
+	assert.Equal(t, "SELL STOP 0.01 @ 65000", x.placed[len(x.placed)-1], "with the price away again, the stop moves")
+	assert.True(t, book.List()[0].StopMoved)
 }
 
 // A stop the user moved past the entry already is not lowered.
