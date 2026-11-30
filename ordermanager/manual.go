@@ -253,15 +253,18 @@ func (e *Executor) actNow(ctx context.Context, r ActNowRequest) (string, manualD
 // ManagerState is what the order manager holds now, as the Chart page shows
 // it: the wallet, each position with what protects it, the resting orders.
 type ManagerState struct {
-	Name        string          `json:"name"`
-	Venue       string          `json:"venue"`
-	Network     string          `json:"network"`
-	RequireStop bool            `json:"require_stop"`
-	Available   float64         `json:"available"`
-	Wallet      float64         `json:"wallet"`
-	Equity      float64         `json:"equity"`
-	Positions   []PositionState `json:"positions"`
-	OpenOrders  []OrderState    `json:"open_orders"`
+	Name        string `json:"name"`
+	Venue       string `json:"venue"`
+	Network     string `json:"network"`
+	RequireStop bool   `json:"require_stop"`
+	// AcceptProposalsFrom is accept_proposals_from: the Chart page shows
+	// whether a browser AI's orders reach this manager.
+	AcceptProposalsFrom []string        `json:"accept_proposals_from"`
+	Available           float64         `json:"available"`
+	Wallet              float64         `json:"wallet"`
+	Equity              float64         `json:"equity"`
+	Positions           []PositionState `json:"positions"`
+	OpenOrders          []OrderState    `json:"open_orders"`
 	// Resting is the limit entries this manager follows: each places its
 	// target at the fill (its stop rests already), and is cancelled at
 	// Expires.
@@ -363,7 +366,8 @@ func (e *Executor) AsManager(name string) *Executor {
 // holds.
 func (e *Executor) State(ctx context.Context) (ManagerState, error) {
 	s := ManagerState{Name: e.name, Venue: e.cfg.Venue, Network: e.cfg.Network, RequireStop: e.cfg.StopRequired(), At: e.now().UTC(),
-		Positions: []PositionState{}, OpenOrders: []OrderState{}}
+		AcceptProposalsFrom: e.cfg.AcceptsFrom(),
+		Positions:           []PositionState{}, OpenOrders: []OrderState{}}
 	v, err := e.venues(ctx, "BTCUSDT")
 	if err != nil {
 		return s, err

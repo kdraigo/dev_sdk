@@ -151,7 +151,7 @@ func TestHTTPServerSigns(t *testing.T) {
 
 	assert.Equal(t, []string{
 		"POST /research/api/v1/dev/orders/requests/rq 1/result key=key-1 ok=true accept=", // the server sees it decoded
-		"query executor=om-1&kind=order_manager",
+		"query caps=checks_origin&executor=om-1&kind=order_manager",
 		"GET /research/api/v1/dev/orders/executor/events key=key-1 ok=true accept=text/event-stream",
 		"GET /research/api/v1/dev/orders/proposals/p-1 key=key-1 ok=true accept=",
 	}, got)

@@ -41,9 +41,15 @@ type Config struct {
 	AutoAllowed bool `yaml:"auto_allowed"`
 	// RequireStop: an order the user places by hand (the Chart page, on an
 	// order manager) must come with a stop. Unset is true.
-	RequireStop *bool        `yaml:"require_stop"`
-	Limits      LimitsConfig `yaml:"limits"`
-	Tolerance   struct {
+	RequireStop *bool `yaml:"require_stop"`
+	// AcceptProposalsFrom is where an order manager takes proposals from:
+	// local (the user's own kdraigo-mcp or script) and hosted (a browser AI,
+	// claude.ai or ChatGPT through kdraigo's hosted server). Unset is [local].
+	// The user's own orders from the Chart page are always taken. The file is
+	// the owner's: neither kdraigo nor an AI can widen it.
+	AcceptProposalsFrom []string     `yaml:"accept_proposals_from"`
+	Limits              LimitsConfig `yaml:"limits"`
+	Tolerance           struct {
 		PriceDrift float64 `yaml:"price_drift"`
 		RiskSlack  float64 `yaml:"risk_slack"`
 	} `yaml:"tolerance"`
@@ -82,6 +88,51 @@ func (l LimitsConfig) Plan() orderplan.Limits {
 // StopRequired: an order the user places by hand must come with a stop. On
 // unless require_stop: false.
 func (c *Config) StopRequired() bool { return c.RequireStop == nil || *c.RequireStop }
+
+// Where a proposal came from, as research_service tells it (BuildRequest and
+// Proposal Origin).
+const (
+	OriginLocal  = "local"
+	OriginHosted = "hosted"
+	OriginWeb    = "web"
+)
+
+// AcceptsFrom is the origins proposals are taken from: accept_proposals_from,
+// or [local] when unset.
+func (c *Config) AcceptsFrom() []string {
+	if c.AcceptProposalsFrom == nil {
+		return []string{OriginLocal}
+	}
+	return c.AcceptProposalsFrom
+}
+
+// Accepts: a proposal from this origin may be built and placed. An empty
+// origin (a research_service older than origins) is local.
+func (c *Config) Accepts(origin string) bool {
+	if origin == "" {
+		origin = OriginLocal
+	}
+	for _, o := range c.AcceptsFrom() {
+		if o == origin {
+			return true
+		}
+	}
+	return false
+}
+
+// originRefusal is the words for a proposal from an origin not accepted,
+// for the AI to repeat; "" when it is accepted.
+func (c *Config) originRefusal(origin string) string {
+	if c.Accepts(origin) {
+		return ""
+	}
+	from := map[string]string{OriginHosted: "a browser AI (claude.ai, ChatGPT)", OriginWeb: "the website"}[origin]
+	if from == "" {
+		from = origin
+	}
+	return fmt.Sprintf("this order manager takes no proposals from %s: it takes them from %s (accept_proposals_from in its orders.yaml, on its own server; only its owner can change it)",
+		from, strings.Join(c.AcceptsFrom(), ", "))
+}
 
 // Tolerance is how far the market may move between confirming and placing.
 func (c *Config) PlanTolerance() orderplan.Tolerance {
@@ -179,6 +230,14 @@ func (c *Config) Problems() []string {
 	}
 	need("tolerance.price_drift", c.Tolerance.PriceDrift)
 	need("tolerance.risk_slack", c.Tolerance.RiskSlack)
+	if c.AcceptProposalsFrom != nil && len(c.AcceptProposalsFrom) == 0 {
+		p = append(p, "accept_proposals_from is empty: list local, hosted or both (leave it out for local only)")
+	}
+	for _, o := range c.AcceptProposalsFrom {
+		if o != OriginLocal && o != OriginHosted {
+			p = append(p, fmt.Sprintf("accept_proposals_from %q: local (your own kdraigo-mcp or script) or hosted (a browser AI through kdraigo)", o))
+		}
+	}
 	return p
 }
 
@@ -249,6 +308,7 @@ venue: bybit_futures        # bybit_futures or binance_futures (a sub-account of
 network: testnet            # testnet first; mainnet also needs KDRAIGO_LIVE_ARMED=1 in the MCP's environment
 key_file: exchange-key.yaml # api_key and api_secret; chmod 600; next to this file unless a full path
 auto_allowed: false         # true lets orders go without asking when your switch on kdraigo.com is on too
+accept_proposals_from: [local] # add hosted to take proposals from a browser AI (claude.ai, ChatGPT) too; each still waits for your yes
 limits:
   risk_per_trade: 0         # USDT lost if the stop fills
   max_position_value: 0     # USDT, the largest position

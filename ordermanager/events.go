@@ -77,6 +77,9 @@ type BuildRequest struct {
 	// Action, when set, is an action on what is open instead of a plan:
 	// close, cancel, move_stop or move_target.
 	Action *ActionRequest `json:"action,omitempty"`
+	// Origin is where the request came from (Origin*); empty from a
+	// research_service older than origins, which is local.
+	Origin string `json:"origin,omitempty"`
 }
 
 // ActionRequest is an action the AI asked for through kdraigo.

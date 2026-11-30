@@ -20,6 +20,9 @@ type Journal struct {
 	mu   sync.Mutex
 	// state: proposal id → "started" or "reported".
 	state map[string]string
+	// built: proposal id → its origin, for each proposal this order manager
+	// built itself; it places no confirmed proposal missing from here.
+	built map[string]string
 	// opens: when each open began placing.
 	opens []time.Time
 }
@@ -30,12 +33,13 @@ type journalLine struct {
 	Kind   string    `json:"kind,omitempty"` // open, on a started open
 	Hash   string    `json:"hash,omitempty"`
 	Status string    `json:"status,omitempty"`
+	Origin string    `json:"origin,omitempty"` // on built
 	At     time.Time `json:"at"`
 }
 
 // OpenJournal reads the journal at path (none yet is an empty one).
 func OpenJournal(path string) (*Journal, error) {
-	j := &Journal{path: path, state: map[string]string{}}
+	j := &Journal{path: path, state: map[string]string{}, built: map[string]string{}}
 	f, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return j, nil
@@ -48,6 +52,10 @@ func OpenJournal(path string) (*Journal, error) {
 	for sc.Scan() {
 		var l journalLine
 		if json.Unmarshal(sc.Bytes(), &l) != nil || l.ID == "" {
+			continue
+		}
+		if l.Event == "built" {
+			j.built[l.ID] = l.Origin
 			continue
 		}
 		if j.state[l.ID] != "reported" {
@@ -99,6 +107,29 @@ func (j *Journal) Reported(id, status string) error {
 	return j.write(journalLine{ID: id, Event: "reported", Status: status, At: time.Now().UTC()})
 }
 
+// Built records a proposal this order manager built, and where it came
+// from: it places a confirmed proposal only if it built it, for that origin.
+func (j *Journal) Built(id, origin string) error {
+	return j.write(journalLine{ID: id, Event: "built", Origin: normOrigin(origin), At: time.Now().UTC()})
+}
+
+// BuiltFrom is the origin a proposal was built for, and whether this order
+// manager built it.
+func (j *Journal) BuiltFrom(id string) (string, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	o, ok := j.built[id]
+	return o, ok
+}
+
+// normOrigin: an empty origin (from an older research_service) is local.
+func normOrigin(o string) string {
+	if o == "" {
+		return OriginLocal
+	}
+	return o
+}
+
 func (j *Journal) write(l journalLine) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -120,6 +151,10 @@ func (j *Journal) write(l journalLine) error {
 	}
 	if err := f.Close(); err != nil {
 		return err
+	}
+	if l.Event == "built" {
+		j.built[l.ID] = l.Origin
+		return nil
 	}
 	j.state[l.ID] = l.Event
 	if l.Event == "started" && l.Kind == "open" {

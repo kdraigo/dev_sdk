@@ -43,6 +43,10 @@ type Proposal struct {
 	// kdraigo places itself (no executor); nil for the exchange account.
 	PaperAccount *string `json:"paper_account,omitempty"`
 	PaperName    *string `json:"paper_name,omitempty"`
+	// Origin is where the proposal came from (Origin*), OriginApp the
+	// connected app's own name for itself (display only).
+	Origin    string  `json:"origin,omitempty"`
+	OriginApp *string `json:"origin_app,omitempty"`
 }
 
 // IsAction: a close, cancel, move_stop or move_target.
@@ -307,10 +311,19 @@ func (s HTTPServer) Report(ctx context.Context, id, executor, status string, res
 	return &p, s.do(ctx, http.MethodPost, "/orders/proposals/"+url.PathEscape(id)+"/result", nil, body, &p)
 }
 
+// CapChecksOrigin is what an order manager declares on its stream: it checks
+// where each proposal came from against accept_proposals_from, so kdraigo may
+// send it a browser AI's plan. In the signed query, so it cannot be added on
+// the way.
+const CapChecksOrigin = "checks_origin"
+
 func (s HTTPServer) Events(ctx context.Context, executor string) (io.ReadCloser, error) {
 	q := url.Values{"executor": {executor}}
 	if s.Kind != "" {
 		q.Set("kind", s.Kind)
+	}
+	if s.Kind == KindManager {
+		q.Set("caps", CapChecksOrigin)
 	}
 	req, err := s.request(ctx, http.MethodGet, api+"/orders/executor/events", q, nil)
 	if err != nil {

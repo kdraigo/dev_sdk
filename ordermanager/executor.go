@@ -483,6 +483,11 @@ func (e *Executor) HandleBuild(ctx context.Context, r BuildRequest) {
 }
 
 func (e *Executor) build(ctx context.Context, r BuildRequest) (string, requestDoc) {
+	// Where the request came from, against the owner's own list, before
+	// anything else: plans and actions alike.
+	if msg := e.cfg.originRefusal(r.Origin); msg != "" {
+		return RequestRefused, requestDoc{Error: msg}
+	}
 	if r.Action != nil {
 		return e.buildAction(ctx, r)
 	}
@@ -534,6 +539,10 @@ func (e *Executor) build(ctx context.Context, r BuildRequest) (string, requestDo
 	if err != nil {
 		return RequestFailed, requestDoc{Ticket: &t, Error: err.Error()}
 	}
+	if err := e.journal.Built(prop.ID, r.Origin); err != nil {
+		// Unrecorded, it would be refused at placing: say so now.
+		return RequestFailed, requestDoc{Proposal: prop.ID, Ticket: &t, Error: "proposed, but this order manager could not record it, so it will not place it: " + err.Error()}
+	}
 	return RequestProposed, requestDoc{Proposal: prop.ID, Ticket: &t}
 }
 
@@ -556,6 +565,9 @@ func (e *Executor) buildAction(ctx context.Context, r BuildRequest) (string, req
 		// order not its own) or a venue that did not answer: both are words
 		// for the user, and nothing was proposed.
 		return RequestRefused, requestDoc{Action: act, Error: err.Error()}
+	}
+	if err := e.journal.Built(p.ID, r.Origin); err != nil {
+		return RequestFailed, requestDoc{Proposal: p.ID, Action: act, Error: "proposed, but this order manager could not record it, so it will not carry it out: " + err.Error()}
 	}
 	return RequestProposed, requestDoc{Proposal: p.ID, Action: act}
 }
@@ -684,6 +696,12 @@ func (e *Executor) Handle(ctx context.Context, id string) {
 	if p.Status != StatusConfirmed || p.Executor != e.id {
 		return
 	}
+	if e.manager {
+		if msg := e.originCheck(id, p); msg != "" {
+			e.report(ctx, id, StatusFailed, resultDoc{Error: "not placed: " + msg})
+			return
+		}
+	}
 	var status string
 	var doc resultDoc
 	if p.IsAction() {
@@ -697,6 +715,23 @@ func (e *Executor) Handle(ctx context.Context, id string) {
 		// placement ended (still under its lock: nothing else is half done).
 		e.ReportState(ctx)
 	}
+}
+
+// originCheck is the second lock before an order manager places a confirmed
+// proposal: its origin is still accepted, and this manager built it, for that
+// origin (research_service's word alone is not enough). "" when it may go.
+func (e *Executor) originCheck(id string, p *Proposal) string {
+	if msg := e.cfg.originRefusal(p.Origin); msg != "" {
+		return msg
+	}
+	built, ok := e.journal.BuiltFrom(id)
+	if !ok {
+		return "this order manager did not build this proposal"
+	}
+	if built != normOrigin(p.Origin) {
+		return fmt.Sprintf("it was built for an order from %s, and kdraigo now says it came from %s", built, normOrigin(p.Origin))
+	}
+	return ""
 }
 
 func (e *Executor) placeConfirmed(ctx context.Context, p *Proposal) (string, resultDoc) {
