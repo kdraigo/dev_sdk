@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 )
 
@@ -27,6 +28,9 @@ const (
 	ActMoveStop ActionKind = "move_stop"
 	// ActMoveTarget sets an open position's target, or moves the one it has.
 	ActMoveTarget ActionKind = "move_target"
+	// ActRules replaces the stop rules, trail and conditions of an order the
+	// order manager follows (rules.go).
+	ActRules ActionKind = "rules"
 )
 
 // Held is an open position on a contract, as the venue reports it.
@@ -70,7 +74,20 @@ type Action struct {
 	// position has now (0 when it has none).
 	Target    float64 `json:"target,omitempty"`
 	OldTarget float64 `json:"old_target,omitempty"`
-	Mark      float64 `json:"mark"`
+	// A rules change (ActRules): the plan it changes (Resting: its limit
+	// entry has not filled; OrderID is that entry), its targets (the rules
+	// name them), the new stop rules, trail and conditions, and what they
+	// were.
+	Plan          string      `json:"plan,omitempty"`
+	Resting       bool        `json:"resting,omitempty"`
+	Targets       []TargetLeg `json:"targets,omitempty"`
+	StopRules     []StopRule  `json:"stop_rules,omitempty"`
+	Trail         *Trail      `json:"trail,omitempty"`
+	Conditions    []Condition `json:"conditions,omitempty"`
+	OldStopRules  []StopRule  `json:"old_stop_rules,omitempty"`
+	OldTrail      *Trail      `json:"old_trail,omitempty"`
+	OldConditions []Condition `json:"old_conditions,omitempty"`
+	Mark          float64     `json:"mark"`
 	// PnL is, for a close, the position's P&L at the price now (before fees);
 	// for a move, what the position makes if the new stop fills.
 	PnL      float64 `json:"pnl"`
@@ -215,6 +232,11 @@ func ActionHash(a Action) string {
 	if a.Kind == ActMoveTarget {
 		parts = append(parts, fmtStep(a.Target, a.TickSize))
 	}
+	// A rules change binds the plan, where it stands, and the new set.
+	if a.Kind == ActRules {
+		parts = append(parts, a.Plan, strconv.FormatBool(a.Resting), fmtStep(a.OldStop, a.TickSize),
+			RulesKey(a.StopRules, a.Trail, a.Conditions, a.TickSize))
+	}
 	s := strings.Join(parts, "|")
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
@@ -225,7 +247,7 @@ func ActionHash(a Action) string {
 func VerifyAction(a Action) []Check {
 	c := &checks{}
 	c.add("unchanged", a.Hash != "" && ActionHash(a) == a.Hash, "the hash matches the action")
-	c.add("action", (a.Kind == ActClose || a.Kind == ActCancel || a.Kind == ActMoveStop || a.Kind == ActMoveTarget) && (a.Side == Long || a.Side == Short) && a.Qty > 0 &&
+	c.add("action", (a.Kind == ActClose || a.Kind == ActCancel || a.Kind == ActMoveStop || a.Kind == ActMoveTarget || a.Kind == ActRules) && (a.Side == Long || a.Side == Short) && a.Qty > 0 &&
 		a.Venue != "" && a.Symbol != "" && a.Mark > 0, "a known action on a position or an order, with its side, size and the price now")
 	switch a.Kind {
 	case ActCancel:
@@ -234,6 +256,17 @@ func VerifyAction(a Action) []Check {
 		c.add("stop", a.Stop > 0 && (a.Side == Long && a.Stop < a.Mark || a.Side == Short && a.Stop > a.Mark), "the new stop is on the protective side of the price")
 	case ActMoveTarget:
 		c.add("target", a.Target > 0 && (a.Side == Long && a.Target > a.Mark || a.Side == Short && a.Target < a.Mark), "the target is on the profit side of the price")
+	case ActRules:
+		c.add("plan", a.Plan != "" && a.Entry > 0 && (!a.Resting || a.OrderID != ""), "the followed order is named")
+		entry := AtMarket
+		if a.Resting {
+			entry = AtLimit
+		}
+		t := Ticket{Side: a.Side, EntryType: entry, Price: a.Entry, Stop: a.OldStop, Targets: a.Targets,
+			StopRules: a.StopRules, Trail: a.Trail, Conditions: a.Conditions, TickSize: a.TickSize, StepSize: a.StepSize}
+		stopRulesShape(c, t)
+		trailShape(c, t)
+		conditionsShape(c, t)
 	}
 	c.add("checks", Passed(a.Checks), "every check passed when the action was built")
 	return c.list
@@ -272,6 +305,14 @@ func RecheckAction(a Action, h *Held, r *Resting, m Market, l Limits) []Check {
 			return c.list
 		}
 		targetChecks(c, a, *h, m, l) // the move is the one confirmed, whatever the target is now
+	case ActRules:
+		// The order manager checks its plan is still the one (rules apply
+		// to its book, not the venue); here, what the venue holds.
+		if a.Resting {
+			c.add("order", r != nil && r.ID == a.OrderID, fmt.Sprintf("the limit entry %s still rests", a.OrderID))
+		} else {
+			c.add("position", h != nil && h.Side == a.Side && h.Qty > 0, fmt.Sprintf("the %s position on %s is still open", a.Side, a.Symbol))
+		}
 	default:
 		c.add("action", false, "a known action")
 	}

@@ -607,6 +607,7 @@ func (e *Executor) buildAction(ctx context.Context, r BuildRequest) (string, req
 	}
 	p, act, err := e.ProposeAction(ctx, ActionInput{
 		Kind: a.Kind, Venue: a.Venue, Pair: a.Pair, OrderID: a.OrderID, Stop: a.Stop, Target: a.Target, Request: r.Request,
+		StopRules: a.StopRules, Trail: a.Trail, Conditions: a.Conditions,
 	})
 	if err != nil {
 		var refused *ActionRefused

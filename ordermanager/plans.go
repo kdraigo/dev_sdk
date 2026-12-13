@@ -181,6 +181,14 @@ func (b *PlanBook) List() []TradePlan {
 	return out
 }
 
+// get is the plan with id, as written last.
+func (b *PlanBook) get(id string) (TradePlan, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	p, ok := b.plans[id]
+	return p, ok
+}
+
 func (b *PlanBook) put(p TradePlan) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -310,8 +318,15 @@ func (e *Executor) FollowPlans(ctx context.Context) {
 	if e.plans == nil {
 		return
 	}
-	for _, p := range e.plans.List() {
+	for _, listed := range e.plans.List() {
+		// Read again under the lock: an action (a rules change) may have
+		// written the plan since the list was taken.
 		e.place.Lock()
+		p, ok := e.plans.get(listed.ID)
+		if !ok {
+			e.place.Unlock()
+			continue
+		}
 		changed, err := e.follow(ctx, p)
 		e.place.Unlock()
 		var again *retrying

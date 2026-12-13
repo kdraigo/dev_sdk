@@ -227,7 +227,8 @@ func (e *Executor) actNow(ctx context.Context, r ActNowRequest) (string, manualD
 	if in.Pair == "" {
 		return RequestRefused, manualDoc{Error: "the action names no pair"}
 	}
-	v, a, err := e.actionFor(ctx, ActionInput{Kind: in.Kind, Venue: e.cfg.Venue, Pair: in.Pair, OrderID: in.OrderID, Stop: in.Stop, Target: in.Target})
+	v, a, err := e.actionFor(ctx, ActionInput{Kind: in.Kind, Venue: e.cfg.Venue, Pair: in.Pair, OrderID: in.OrderID, Stop: in.Stop, Target: in.Target,
+		StopRules: in.StopRules, Trail: in.Trail, Conditions: in.Conditions})
 	if err != nil {
 		var refused *ActionRefused
 		if errors.As(err, &refused) {
@@ -237,6 +238,13 @@ func (e *Executor) actNow(ctx context.Context, r ActNowRequest) (string, manualD
 	}
 	if err := e.journal.Started(r.Request, a.Hash); err != nil {
 		return RequestFailed, manualDoc{Built: &a, Error: "not done: the local journal could not be written (" + err.Error() + ")"}
+	}
+	if a.Kind == orderplan.ActRules {
+		// The click is the yes: the rules go into the plan now.
+		if err := e.applyRules(a); err != nil {
+			return RequestFailed, manualDoc{Built: &a, Error: "not done: " + err.Error()}
+		}
+		return RequestPlaced, manualDoc{Built: &a}
 	}
 	res, err := orderexec.Act(ctx, v, a, orderexec.Options{Reason: map[string]any{"source": "manual", "request": r.Request, "action": string(a.Kind)}})
 	if res != nil {
@@ -316,8 +324,13 @@ type PositionState struct {
 	Followed     bool `json:"followed,omitempty"`
 	TargetsDone  int  `json:"targets_done,omitempty"`
 	TargetsTotal int  `json:"targets_total,omitempty"`
-	StopToEntry  bool `json:"stop_to_entry,omitempty"`
-	StopMoved    bool `json:"stop_moved,omitempty"`
+	// Legs are the plan's targets, filled ones too (the rules name them by
+	// number: "after target 1"); InitStop is the stop it was placed with
+	// (+kR is measured from it).
+	Legs        []orderplan.TargetLeg `json:"legs,omitempty"`
+	InitStop    float64               `json:"init_stop,omitempty"`
+	StopToEntry bool                  `json:"stop_to_entry,omitempty"`
+	StopMoved   bool                  `json:"stop_moved,omitempty"`
 	// Conditions close the position at market on a bar's close.
 	Conditions []orderplan.Condition `json:"conditions,omitempty"`
 	// StopRules move the stop on events (StopToEntry is the first when set),
@@ -417,6 +430,7 @@ func (e *Executor) State(ctx context.Context) (ManagerState, error) {
 		}
 		if pl, ok := open[sym]; ok {
 			ps.Followed, ps.TargetsDone, ps.TargetsTotal, ps.StopToEntry, ps.StopMoved = true, len(pl.Done), len(pl.legs()), pl.StopToEntry, pl.StopMoved
+			ps.Legs, ps.InitStop = pl.legs(), pl.firstStop()
 			for _, c := range pl.Conditions {
 				if c.Applies == orderplan.OnPosition {
 					ps.Conditions = append(ps.Conditions, c)

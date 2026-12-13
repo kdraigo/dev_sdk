@@ -18,11 +18,16 @@ import (
 
 // ActionInput is what the AI asks for.
 type ActionInput struct {
-	Kind        string // close, cancel, move_stop, move_target
+	Kind        string // close, cancel, move_stop, move_target, rules
 	Venue, Pair string // empty: the shared chart's market
 	OrderID     string // cancel: the order; empty when exactly one entry rests
 	Stop        float64
 	Target      float64 // move_target: the new target
+	// rules: the followed order's new stop rules, trail and conditions (the
+	// whole set; empty removes them).
+	StopRules  []orderplan.StopRule
+	Trail      *orderplan.Trail
+	Conditions []orderplan.Condition
 	// Request is the build request this answers (an order manager's).
 	Request string
 }
@@ -58,9 +63,9 @@ func (e *Executor) ProposeAction(ctx context.Context, in ActionInput) (*Proposal
 func (e *Executor) actionFor(ctx context.Context, in ActionInput) (orderexec.Venue, orderplan.Action, error) {
 	var none orderplan.Action
 	switch in.Kind {
-	case KindClose, KindCancel, KindMoveStop, KindMoveTarget:
+	case KindClose, KindCancel, KindMoveStop, KindMoveTarget, KindRules:
 	default:
-		return nil, none, fmt.Errorf("kind %q: close, cancel, move_stop or move_target", in.Kind)
+		return nil, none, fmt.Errorf("kind %q: close, cancel, move_stop, move_target or rules", in.Kind)
 	}
 	venue, pair := in.Venue, strings.ToUpper(in.Pair)
 	if venue == "" {
@@ -144,6 +149,14 @@ func (e *Executor) actionFor(ctx context.Context, in ActionInput) (orderexec.Ven
 			return nil, none, err
 		}
 		a = orderplan.BuildMoveTarget(venue, pair, *h, in.Target, m, e.cfg.Limits.Plan())
+	case KindRules:
+		if err := mine("position"); err != nil {
+			return nil, none, err
+		}
+		a, err = e.buildRules(venue, pair, h, in, m)
+		if err != nil {
+			return nil, none, err
+		}
 	}
 	if !a.OK {
 		return v, a, &ActionRefused{Action: a}
@@ -212,6 +225,13 @@ func (e *Executor) actConfirmed(ctx context.Context, p *Proposal) (string, resul
 	if err := e.journal.Started(p.ID, a.Hash); err != nil {
 		return StatusFailed, resultDoc{Error: "not done: the local journal could not be written (" + err.Error() + ")"}
 	}
+	if a.Kind == orderplan.ActRules {
+		if err := e.applyRules(a); err != nil {
+			return StatusFailed, resultDoc{Error: "not done: " + err.Error()}
+		}
+		e.ReportState(ctx)
+		return StatusPlaced, resultDoc{}
+	}
 	res, err := orderexec.Act(ctx, v, a, orderexec.Options{Reason: map[string]any{"source": "ai-order", "proposal": p.ID, "action": string(a.Kind)}})
 	if res != nil {
 		e.track(ctx, v, a.Venue, a.Symbol, append([]string{res.OrderID}, res.Cancelled...)...)
@@ -256,6 +276,8 @@ func (e *Executor) recoverAction(ctx context.Context, p *Proposal) (string, resu
 		done = h != nil && math.Abs(h.Stop-a.Stop) < a.TickSize/2
 	case orderplan.ActMoveTarget:
 		done = h != nil && math.Abs(h.Target-a.Target) < a.TickSize/2
+	case orderplan.ActRules:
+		done = e.rulesApplied(a)
 	}
 	if done {
 		doc.Error = "this computer stopped while carrying it out; the exchange shows it done"

@@ -75,7 +75,7 @@ type BuildRequest struct {
 	Request string      `json:"request"`
 	Plan    PlanRequest `json:"plan"`
 	// Action, when set, is an action on what is open instead of a plan:
-	// close, cancel, move_stop or move_target.
+	// close, cancel, move_stop, move_target or rules.
 	Action *ActionRequest `json:"action,omitempty"`
 	// Origin is where the request came from (Origin*); empty from a
 	// research_service older than origins, which is local.
@@ -90,6 +90,10 @@ type ActionRequest struct {
 	OrderID string  `json:"order_id,omitempty"`
 	Stop    float64 `json:"stop,omitempty"`
 	Target  float64 `json:"target,omitempty"`
+	// rules: the new set (all of it).
+	StopRules  []orderplan.StopRule  `json:"stop_rules,omitempty"`
+	Trail      *orderplan.Trail      `json:"trail,omitempty"`
+	Conditions []orderplan.Condition `json:"conditions,omitempty"`
 }
 
 // PlanRequest is the drawing's plan as research_service read it, and how the

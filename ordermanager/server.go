@@ -52,7 +52,7 @@ type Proposal struct {
 // IsAction: a close, cancel, move_stop or move_target.
 func (p *Proposal) IsAction() bool {
 	switch p.Kind {
-	case KindClose, KindCancel, KindMoveStop, KindMoveTarget:
+	case KindClose, KindCancel, KindMoveStop, KindMoveTarget, KindRules:
 		return true
 	}
 	return false
@@ -83,6 +83,8 @@ const (
 	KindCancel     = "cancel"
 	KindMoveStop   = "move_stop"
 	KindMoveTarget = "move_target"
+	// KindRules replaces a followed order's stop rules, trail and conditions.
+	KindRules = "rules"
 )
 
 // Proposal states (research_service db.Proposal*).
