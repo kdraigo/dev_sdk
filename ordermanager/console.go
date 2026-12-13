@@ -54,7 +54,13 @@ type trackedOrder struct {
 	Symbol string            `json:"symbol"`
 	Status types.OrderStatus `json:"status"`
 	Filled float64           `json:"filled"`
+	// Sparse: reported without its side or type (the venue did not answer
+	// for it); Follow reports it again at its first whole read (bug #101).
+	Sparse bool `json:"sparse,omitempty"`
 }
+
+// sparse: an order without its side or type, as a failed read reports it.
+func sparse(o *types.Order) bool { return o.Side == "" || o.Type == "" }
 
 // PublisherFor makes the session's publisher once its id is known.
 type PublisherFor func(sessionID string) telemetry.Publisher
@@ -231,7 +237,7 @@ func (c *Console) Track(orders ...*types.Order) {
 		if final(o.Status) {
 			delete(c.state.Orders, o.ID)
 		} else {
-			c.state.Orders[o.ID] = trackedOrder{Symbol: sym, Status: o.Status, Filled: o.FilledQty}
+			c.state.Orders[o.ID] = trackedOrder{Symbol: sym, Status: o.Status, Filled: o.FilledQty, Sparse: sparse(o)}
 		}
 	}
 	_ = c.save()
@@ -314,7 +320,9 @@ func (c *Console) Follow(ctx context.Context, venueFor func(context.Context, str
 			c.mu.Lock()
 			prev := c.state.Orders[id]
 			c.mu.Unlock()
-			if o.Status != prev.Status || o.FilledQty != prev.Filled {
+			// A whole read of an order first reported by its id alone is
+			// news too: live_trades fills in its side, size and trigger.
+			if o.Status != prev.Status || o.FilledQty != prev.Filled || (prev.Sparse && !sparse(o)) {
 				changed = append(changed, o)
 			}
 		}

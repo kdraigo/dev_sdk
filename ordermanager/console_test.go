@@ -21,6 +21,7 @@ type publisher struct {
 	mu       sync.Mutex
 	session  string
 	orders   []string
+	full     []types.Order // what each report carried
 	meta     int
 	initial  int
 	balances int
@@ -32,6 +33,7 @@ func (p *publisher) PublishOrder(o *types.Order, _ map[string]any, _ []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.orders = append(p.orders, o.ID+" "+string(o.Status))
+	p.full = append(p.full, *o)
 }
 func (p *publisher) PublishBalance(*types.Account)        { p.mu.Lock(); p.balances++; p.mu.Unlock() }
 func (p *publisher) PublishInitialBalance(*types.Account) { p.mu.Lock(); p.initial++; p.mu.Unlock() }

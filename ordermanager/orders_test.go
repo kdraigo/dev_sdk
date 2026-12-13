@@ -44,6 +44,11 @@ type exchange struct {
 	// barReads counts the reads.
 	bars     map[string][]*types.Candle
 	barReads int
+	// getFails: how many more reads of an order by id fail; gets counts the
+	// reads; listErr fails ListOpenOrders.
+	getFails map[string]int
+	gets     map[string]int
+	listErr  error
 }
 
 func (x *exchange) GetHistoricalCandles(_ context.Context, _, _ string, from, to time.Time, tf types.Timeframe) ([]*types.Candle, error) {
@@ -102,6 +107,14 @@ func (x *exchange) CancelOrder(_ context.Context, _, _, id string) error {
 func (x *exchange) GetOrder(_ context.Context, _, _, id string) (*types.Order, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	if x.gets == nil {
+		x.gets = map[string]int{}
+	}
+	x.gets[id]++
+	if x.getFails[id] > 0 {
+		x.getFails[id]--
+		return nil, errors.New("binance: order does not exist")
+	}
 	if o, ok := x.orders[id]; ok {
 		cp := *o
 		return &cp, nil
@@ -135,6 +148,9 @@ func (x *exchange) RealizedPnL(context.Context, string, time.Time) (float64, err
 func (x *exchange) ListOpenOrders(context.Context, string, string) ([]*types.Order, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	if x.listErr != nil {
+		return nil, x.listErr
+	}
 	return x.open, nil
 }
 

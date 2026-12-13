@@ -257,20 +257,44 @@ func (e *Executor) shared(ctx context.Context, v orderexec.Venue, venue, symbol 
 	return nil
 }
 
-// track reports orders by id, read back from the venue, to the console.
+// readBackWaits are the pauses before each further read of an order just
+// placed. A read 0.6 s after Binance took a stop failed once, and the stop was
+// reported with no side, size or trigger: the Live page and Telegram showed no
+// stop on a protected position (wiki bug #101).
+var readBackWaits = []time.Duration{300 * time.Millisecond, 700 * time.Millisecond}
+
+// track reports orders by id, read back from the venue, to the console. An
+// order the venue does not answer for is looked up among the open orders; one
+// found nowhere is reported by its id alone, and Console.Follow reports it
+// whole at its first good read.
 func (e *Executor) track(ctx context.Context, v orderexec.Venue, venue, symbol string, ids ...string) {
 	c := e.live()
 	if c == nil {
 		return
 	}
+	ctx = context.WithoutCancel(ctx)
 	var list []*types.Order
+	var open []*types.Order
+	listed := false
 	for _, id := range ids {
 		if id == "" {
 			continue
 		}
-		o, err := v.GetOrder(context.WithoutCancel(ctx), venue, symbol, id)
-		if err != nil || o == nil {
-			o = &types.Order{ID: id, Status: types.OrderStatusNew}
+		o, err := readBack(ctx, v, venue, symbol, id)
+		if err != nil {
+			if !listed {
+				listed = true
+				var lerr error
+				if open, lerr = v.ListOpenOrders(ctx, venue, symbol); lerr != nil {
+					e.logf("orders: the open orders on %s could not be read either: %v", symbol, lerr)
+				}
+			}
+			if o = findOrder(open, id); o != nil {
+				e.logf("orders: %s on %s could not be read back (%v): reported as the open orders show it", id, symbol, err)
+			} else {
+				e.logf("orders: %s on %s could not be read back (%v): reported by its id until a read answers", id, symbol, err)
+				o = &types.Order{ID: id, Status: types.OrderStatusNew}
+			}
 		}
 		if o.Symbol == "" {
 			o.Symbol = symbol
@@ -281,6 +305,34 @@ func (e *Executor) track(ctx context.Context, v orderexec.Venue, venue, symbol s
 		list = append(list, o)
 	}
 	c.Track(list...)
+}
+
+// readBack reads one order, trying again after each of readBackWaits.
+func readBack(ctx context.Context, v orderexec.Venue, venue, symbol, id string) (*types.Order, error) {
+	for i := 0; ; i++ {
+		o, err := v.GetOrder(ctx, venue, symbol, id)
+		if err == nil && o != nil {
+			return o, nil
+		}
+		if err == nil {
+			err = errors.New("no order in the answer")
+		}
+		if i >= len(readBackWaits) {
+			return nil, fmt.Errorf("%d reads: %w", i+1, err)
+		}
+		time.Sleep(readBackWaits[i])
+	}
+}
+
+// findOrder is the order with this id among orders, a copy; nil if none.
+func findOrder(orders []*types.Order, id string) *types.Order {
+	for _, o := range orders {
+		if o != nil && o.ID == id {
+			cp := *o
+			return &cp
+		}
+	}
+	return nil
 }
 
 // runConsole declares the session, heartbeats every 5 s (the live console
