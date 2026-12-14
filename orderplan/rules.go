@@ -166,6 +166,10 @@ func BuildRules(venue, symbol string, p RulesPlan, in RulesChange, m Market, l L
 			keptCond[j] = -2 // refused: neither kept nor checked
 			continue
 		}
+		if !c.add(fmt.Sprintf("condition %d", j+1), k.Applies != OnArm, "an entry is armed when it is proposed, not by a rules change") {
+			keptCond[j] = -2
+			continue
+		}
 		key := CondKey(NormalCond(k, m.TickSize), m.TickSize)
 		for i, o := range p.Conditions {
 			if !usedC[i] && CondKey(o, m.TickSize) == key {

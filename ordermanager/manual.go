@@ -246,6 +246,13 @@ func (e *Executor) actNow(ctx context.Context, r ActNowRequest) (string, manualD
 		}
 		return RequestPlaced, manualDoc{Built: &a}
 	}
+	if _, armed := ArmedPlanID(a.OrderID); armed && a.Kind == orderplan.ActCancel {
+		res, err := e.disarm(a.OrderID)
+		if err != nil {
+			return RequestFailed, manualDoc{Built: &a, Error: "not done: " + err.Error()}
+		}
+		return RequestPlaced, manualDoc{Built: &a, Action: res}
+	}
 	res, err := orderexec.Act(ctx, v, a, orderexec.Options{Reason: map[string]any{"source": "manual", "request": r.Request, "action": string(a.Kind)}})
 	if res != nil {
 		e.track(ctx, v, a.Venue, a.Symbol, append([]string{res.OrderID}, res.Cancelled...)...)
@@ -277,7 +284,10 @@ type ManagerState struct {
 	// target at the fill (its stop rests already), and is cancelled at
 	// Expires.
 	Resting []RestingState `json:"resting,omitempty"`
-	At      time.Time      `json:"at"`
+	// Armed is the limit entries kept until a bar closes beyond a level:
+	// nothing of them is on the exchange yet (armed.go).
+	Armed []ArmedState `json:"armed,omitempty"`
+	At    time.Time    `json:"at"`
 }
 
 // RestingState is one limit entry the manager follows.
@@ -411,6 +421,10 @@ func (e *Executor) State(ctx context.Context) (ManagerState, error) {
 			symbols[sym] = true
 			if p.Phase == PhaseOpen {
 				open[sym] = p
+				continue
+			}
+			if p.Phase == PhaseArmed {
+				s.Armed = append(s.Armed, armedState(p))
 				continue
 			}
 			s.Resting = append(s.Resting, RestingState{ID: p.ID, Symbol: sym, Side: string(p.Side), EntryID: p.EntryID, StopID: p.StopID,

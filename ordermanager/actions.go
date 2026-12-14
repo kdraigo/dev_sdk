@@ -119,11 +119,12 @@ func (e *Executor) actionFor(ctx context.Context, in ActionInput) (orderexec.Ven
 		}
 		a = orderplan.BuildClose(venue, pair, *h, m)
 	case KindCancel:
-		r, err := pickResting(resting, in.OrderID, pair)
+		r, err := pickResting(append(resting, e.armedResting(pair)...), in.OrderID, pair)
 		if err != nil {
 			return nil, none, err
 		}
-		if mem != nil && !mem.OwnsOrder(r.ID) {
+		// An armed entry is this manager's own plan, with no order yet.
+		if _, armed := ArmedPlanID(r.ID); !armed && mem != nil && !mem.OwnsOrder(r.ID) {
 			return nil, none, fmt.Errorf("this computer did not place the order %s on %s: AI orders act only on what they opened", r.ID, pair)
 		}
 		a = orderplan.BuildCancel(venue, pair, r, m)
@@ -212,6 +213,7 @@ func (e *Executor) actConfirmed(ctx context.Context, p *Proposal) (string, resul
 	if err != nil {
 		return StatusFailed, resultDoc{Error: fmt.Sprintf("not done: %s: %v", e.cfg.Venue, err)}
 	}
+	resting = append(resting, e.armedResting(a.Symbol)...)
 	var r *orderplan.Resting
 	for i := range resting {
 		if resting[i].ID == a.OrderID {
@@ -231,6 +233,13 @@ func (e *Executor) actConfirmed(ctx context.Context, p *Proposal) (string, resul
 		}
 		e.ReportState(ctx)
 		return StatusPlaced, resultDoc{}
+	}
+	if _, armed := ArmedPlanID(a.OrderID); armed && a.Kind == orderplan.ActCancel {
+		res, err := e.disarm(a.OrderID)
+		if err != nil {
+			return StatusFailed, resultDoc{Error: "not done: " + err.Error()}
+		}
+		return StatusPlaced, resultDoc{Action: res}
 	}
 	res, err := orderexec.Act(ctx, v, a, orderexec.Options{Reason: map[string]any{"source": "ai-order", "proposal": p.ID, "action": string(a.Kind)}})
 	if res != nil {
@@ -261,6 +270,7 @@ func (e *Executor) recoverAction(ctx context.Context, p *Proposal) (string, resu
 		doc.Error = fmt.Sprintf("this computer stopped while carrying it out, and %s could not be read (%v): check %s on the exchange", e.cfg.Venue, err, a.Symbol)
 		return StatusFailed, doc
 	}
+	resting = append(resting, e.armedResting(a.Symbol)...)
 	done := false
 	switch a.Kind {
 	case orderplan.ActClose:

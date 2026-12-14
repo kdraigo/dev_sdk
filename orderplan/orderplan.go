@@ -288,6 +288,13 @@ func Build(p Plan, m Market, a Account, l Limits) Ticket {
 			c.add("price now", t.Target < m.Mark && m.Mark < t.Stop, fmt.Sprintf("the price now, %s, is between the target and the stop", px(m.Mark, m)))
 		}
 		c.add("entry", gap <= l.MaxEntryGap, fmt.Sprintf("the drawn entry %s is %.2f%% from the price now (at most %.2f%% for an entry at market)", px(entry, m), 100*gap, 100*l.MaxEntryGap))
+	} else if arm, armed := armOf(p.Conditions); armed && arm.Price > 0 {
+		// An armed limit is placed once a bar closed beyond its level, so it
+		// is measured from the level, not from the price now; the conditions
+		// check which side of it the limit rests on.
+		level := nearest(arm.Price, m.TickSize)
+		armGap := math.Abs(entry-level) / level
+		c.add("entry", armGap <= l.MaxLimitGap, fmt.Sprintf("the limit %s is %.2f%% from the level %s that arms it (at most %.2f%%)", px(entry, m), 100*armGap, px(level, m), 100*l.MaxLimitGap))
 	} else {
 		// A limit above the price for a long (below for a short) would fill at
 		// once: that is a market entry, or a breakout, neither of which this
@@ -447,6 +454,26 @@ func Recheck(t Ticket, m Market, a Account, l Limits, tol Tolerance) []Check {
 	c.add("daily loss", a.LossToday < l.MaxDailyLoss, fmt.Sprintf("%.2f USDT lost today", a.LossToday))
 	ordersToday(c, a, l)
 	return c.list
+}
+
+// RecheckArmed re-runs the checks of an armed ticket once its bar closed, the
+// moment its limit is to be placed: Recheck's (the limits and the account
+// now, the price not through the stop), and the limit rests (a short's at or
+// above the price now, a long's at or below it) rather than filling at once.
+func RecheckArmed(t Ticket, m Market, a Account, l Limits, tol Tolerance) []Check {
+	cs := Recheck(t, m, a, l, tol)
+	if _, ok := t.Armed(); !ok {
+		return append(cs, Check{Name: "armed", OK: false, Detail: "the ticket is an armed limit entry"})
+	}
+	if m.Mark <= 0 {
+		return cs
+	}
+	if t.Side == Long {
+		return append(cs, Check{Name: "limit side", OK: t.Entry <= m.Mark,
+			Detail: fmt.Sprintf("the buy limit at %s rests at or below the price now, %s", px(t.Entry, m), px(m.Mark, m))})
+	}
+	return append(cs, Check{Name: "limit side", OK: t.Entry >= m.Mark,
+		Detail: fmt.Sprintf("the sell limit at %s rests at or above the price now, %s", px(t.Entry, m), px(m.Mark, m))})
 }
 
 // Passed reports whether every check passed.

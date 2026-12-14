@@ -118,6 +118,9 @@ func BuildManual(o Manual, m Market, a Account, l Limits, requireStop bool) Tick
 		}
 	}
 	targetSides(c, &t, m)
+	if _, armed := armOf(o.Conditions); armed {
+		c.add("conditions", false, "an entry is armed on a bar's close only through your AI's proposal for now, not from the order ticket")
+	}
 	checkConditions(c, &t, o.Conditions, m)
 	checkStopRules(c, &t, o.StopRules, m)
 	checkTrail(c, &t, o.Trail, m, l)

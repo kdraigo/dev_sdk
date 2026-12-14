@@ -74,6 +74,9 @@ func (e *Executor) buildRules(venue, pair string, h *orderplan.Held, in ActionIn
 	if !ok {
 		return orderplan.Action{}, fmt.Errorf("this order manager follows no order on %s: the rules can be changed only on an order it placed", pair)
 	}
+	if p.Phase == PhaseArmed {
+		return orderplan.Action{}, fmt.Errorf("the order on %s is armed (nothing on the exchange until its bar closes): its rules stay as confirmed; cancel it and propose it again to change them", pair)
+	}
 	if p.Triggered != "" {
 		return orderplan.Action{}, fmt.Errorf("a condition on %s was met (%s) and its action is under way: the rules are not changed", pair, p.Triggered)
 	}

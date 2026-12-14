@@ -713,6 +713,9 @@ type resultDoc struct {
 	Unprotected bool                    `json:"unprotected,omitempty"`
 	Checks      []orderplan.Check       `json:"checks,omitempty"`
 	Recovered   bool                    `json:"recovered,omitempty"`
+	// Armed: the order was kept, armed; nothing is on the exchange until its
+	// bar closes (armed.go).
+	Armed *ArmedDoc `json:"armed,omitempty"`
 }
 
 // Handle places one confirmed proposal, once. It is safe to call twice for
@@ -791,6 +794,11 @@ func (e *Executor) placeConfirmed(ctx context.Context, p *Proposal) (string, res
 	t, err := p.OpenTicket()
 	if err != nil || t.Hash == "" || t.Hash != p.Hash || orderplan.Hash(t) != t.Hash {
 		return StatusFailed, resultDoc{Error: "not placed: the ticket does not match the one confirmed"}
+	}
+	if _, armed := t.Armed(); armed {
+		// Nothing goes to the exchange now: the bar that arms it places it,
+		// checked again then.
+		return e.arm(p, t)
 	}
 	v, err := e.venues(ctx, t.Symbol)
 	if err != nil {

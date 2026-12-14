@@ -44,6 +44,10 @@ const followEvery = 5 * time.Second
 // PhaseOpen is a plan whose entry filled: its position is followed.
 const PhaseOpen = "open"
 
+// PhaseArmed is a confirmed limit entry kept until a bar closes beyond its
+// level (armed.go): nothing of it is on the exchange yet.
+const PhaseArmed = "armed"
+
 // TradePlan is an entry and the position it opens, followed by the manager.
 type TradePlan struct {
 	// ID is the proposal or request the entry came from.
@@ -51,7 +55,8 @@ type TradePlan struct {
 	Venue  string         `json:"venue"`
 	Symbol string         `json:"symbol"`
 	Side   orderplan.Side `json:"side"`
-	// Phase is "" while the limit entry rests, PhaseOpen once it filled.
+	// Phase is "" while the limit entry rests, PhaseOpen once it filled,
+	// PhaseArmed while it waits for the bar that arms it.
 	Phase   string  `json:"phase,omitempty"`
 	EntryID string  `json:"entry_id"`
 	StopID  string  `json:"stop_id"`
@@ -104,6 +109,13 @@ type TradePlan struct {
 	TrailChecked time.Time        `json:"trail_checked,omitzero"`
 	TrailLevel   float64          `json:"trail_level,omitempty"`
 	TrailDue     bool             `json:"trail_due,omitempty"`
+
+	// An armed plan (PhaseArmed): Ticket is the ticket the user confirmed,
+	// placed once its bar closes (Expires is then when it stops waiting);
+	// Placing is set just before it is placed, so a restart in between does
+	// not place it twice.
+	Ticket  *orderplan.Ticket `json:"ticket,omitempty"`
+	Placing bool              `json:"placing,omitempty"`
 
 	// Tries counts the failed rounds of the step it is on.
 	Tries int `json:"tries,omitempty"`
@@ -290,7 +302,11 @@ func (e *Executor) rest(id, source string, t orderplan.Ticket, res *orderexec.Re
 	// the new position for its own).
 	for _, old := range e.plans.List() {
 		if old.ID != p.ID && symbolKey(old.Symbol) == symbolKey(p.Symbol) {
-			e.logf("orders: the earlier plan %s on %s ends: a new position opened there", old.ID, p.Symbol)
+			if old.Phase == PhaseArmed {
+				e.logf("orders: the armed entry %s on %s ends unplaced: another order opened there", old.ID, p.Symbol)
+			} else {
+				e.logf("orders: the earlier plan %s on %s ends: a new position opened there", old.ID, p.Symbol)
+			}
 			_ = e.plans.remove(old.ID)
 		}
 	}
@@ -419,8 +435,11 @@ func (e *Executor) follow(ctx context.Context, p TradePlan) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if p.Phase == PhaseOpen {
+	switch p.Phase {
+	case PhaseOpen:
 		return e.followOpen(ctx, v, p)
+	case PhaseArmed:
+		return e.followArmed(ctx, v, p)
 	}
 	o, err := v.GetOrder(ctx, p.Venue, p.Symbol, p.EntryID)
 	if err != nil {
