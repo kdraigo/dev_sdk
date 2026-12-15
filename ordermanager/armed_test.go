@@ -78,6 +78,11 @@ func TestArmed_PlacedOnceItsBarCloses(t *testing.T) {
 	assert.Equal(t, "", p.Phase, "a resting plan now")
 	assert.Equal(t, id, p.ID)
 	assert.NotEmpty(t, p.EntryID)
+	done := srv.results[id]
+	assert.Nil(t, done.Armed, "kdraigo is told it is placed now (bug #112)")
+	require.NotNil(t, done.Result)
+	assert.Equal(t, p.EntryID, done.Result.EntryID)
+	assert.Equal(t, StatusPlaced, srv.proposals[id].Status)
 	assert.Empty(t, p.Conditions, "the arm is done with")
 	assert.Nil(t, p.Ticket)
 	assert.Equal(t, now.Add(limitTTL), p.Expires, "it rests 24 hours from now")
@@ -97,7 +102,7 @@ func TestArmed_EndsAtItsTime(t *testing.T) {
 	e, srv, x, book := binanceManager(t)
 	move := clocked(e)
 	until := time.Date(2026, 11, 29, 11, 30, 0, 0, time.UTC)
-	armConfirmed(t, e, srv, armedLong("rq-arm", orderplan.Condition{Kind: orderplan.AtTime, At: until, Applies: orderplan.OnArm}))
+	id := armConfirmed(t, e, srv, armedLong("rq-arm", orderplan.Condition{Kind: orderplan.AtTime, At: until, Applies: orderplan.OnArm}))
 	assert.Equal(t, until, book.List()[0].Expires)
 
 	x.bar("1h", time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC), time.Hour, 65500)
@@ -113,6 +118,8 @@ func TestArmed_EndsAtItsTime(t *testing.T) {
 	e.FollowPlans(context.Background())
 	assert.Empty(t, book.List())
 	assert.Empty(t, x.placed)
+	assert.Equal(t, StatusFailed, srv.proposals[id].Status, "kdraigo is told it ended (bug #112)")
+	assert.Equal(t, "not placed: the armed entry ended at 2026-11-29 11:30 UTC: no 1h bar closed beyond 65600 by then", srv.results[id].Error)
 }
 
 // The checks run again at the bar: here the price fell back under the limit
@@ -120,18 +127,21 @@ func TestArmed_EndsAtItsTime(t *testing.T) {
 func TestArmed_ChecksAgainAtItsBar(t *testing.T) {
 	e, srv, x, book := binanceManager(t)
 	move := clocked(e)
-	armConfirmed(t, e, srv, armedLong("rq-arm"))
+	id := armConfirmed(t, e, srv, armedLong("rq-arm"))
 	x.bar("1h", time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC), time.Hour, 65650)
 	x.mark = 65450
 	move(time.Date(2026, 11, 29, 11, 0, 5, 0, time.UTC))
 	e.FollowPlans(context.Background())
 	assert.Empty(t, x.placed)
 	assert.Empty(t, book.List())
+	assert.Equal(t, StatusFailed, srv.proposals[id].Status)
+	assert.Contains(t, srv.results[id].Error, "not placed: the 1h bar closing")
+	assert.Contains(t, srv.results[id].Error, ", but the checks at its bar failed: ")
 
 	// Another order opened on the contract meanwhile: it is refused too.
 	e2, srv2, x2, book2 := binanceManager(t)
 	move2 := clocked(e2)
-	armConfirmed(t, e2, srv2, armedLong("rq-arm2"))
+	id2 := armConfirmed(t, e2, srv2, armedLong("rq-arm2"))
 	x2.rests(&types.Order{ID: "hand-1", Side: types.OrderSideBuy, Type: types.OrderTypeLimit, Quantity: 0.01, Price: 64000})
 	x2.bar("1h", time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC), time.Hour, 65650)
 	x2.mark = 65700
@@ -139,6 +149,7 @@ func TestArmed_ChecksAgainAtItsBar(t *testing.T) {
 	e2.FollowPlans(context.Background())
 	assert.Empty(t, x2.placed)
 	assert.Empty(t, book2.List())
+	assert.Equal(t, StatusFailed, srv2.proposals[id2].Status)
 }
 
 // The user cancels it: from the AI (confirmed) or the Chart page (at once).
@@ -160,6 +171,8 @@ func TestArmed_Cancel(t *testing.T) {
 	e.Handle(context.Background(), doc.Proposal)
 	require.Equal(t, StatusPlaced, srv.proposals[doc.Proposal].Status, srv.results[doc.Proposal].Error)
 	assert.Equal(t, []string{"armed:" + first}, srv.results[doc.Proposal].Action.Cancelled)
+	assert.Equal(t, StatusFailed, srv.proposals[first].Status, "the armed order itself is told over (bug #112)")
+	assert.Equal(t, "not placed: the armed entry was cancelled as you asked, before its bar closed", srv.results[first].Error)
 	assert.Empty(t, book.List())
 	assert.Empty(t, x.cancelled)
 	assert.Empty(t, x.placed)
@@ -168,6 +181,7 @@ func TestArmed_Cancel(t *testing.T) {
 	id := armConfirmed(t, e, srv, armedLong("rq-arm2"))
 	e.HandleActNow(context.Background(), ActNowRequest{Request: "act-1", Action: ActionRequest{Kind: KindCancel, Pair: "BTCUSDT", OrderID: "armed:" + id}})
 	assert.Equal(t, RequestPlaced, srv.requests["act-1"], srv.manualDocs["act-1"].Error)
+	assert.Equal(t, StatusFailed, srv.proposals[id].Status)
 	assert.Empty(t, book.List())
 	assert.Empty(t, x.cancelled)
 
@@ -180,7 +194,7 @@ func TestArmed_Cancel(t *testing.T) {
 
 // This process stopped while placing it: what rests on the contract decides.
 func TestArmed_RecoversAPlacingCutShort(t *testing.T) {
-	setup := func(t *testing.T) (*Executor, *exchange, *PlanBook, TradePlan) {
+	setup := func(t *testing.T) (*Executor, *server, *exchange, *PlanBook, TradePlan) {
 		e, srv, x, book := binanceManager(t)
 		clocked(e)
 		armConfirmed(t, e, srv, armedLong("rq-arm"))
@@ -188,11 +202,11 @@ func TestArmed_RecoversAPlacingCutShort(t *testing.T) {
 		p.Placing, p.Triggered = true, "the 1h bar closing 11-29 11:00 UTC closed at 65700"
 		require.NoError(t, book.put(p))
 		x.mark = 65700
-		return e, x, book, p
+		return e, srv, x, book, p
 	}
 
 	// Both reached the exchange: followed as placed.
-	e, x, book, _ := setup(t)
+	e, srv, x, book, armed := setup(t)
 	x.rests(&types.Order{ID: "lim-9", Side: types.OrderSideBuy, Type: types.OrderTypeLimit, Quantity: 0.016, Price: 65500},
 		&types.Order{ID: "sl-9", Side: types.OrderSideSell, Type: types.OrderTypeStopLoss, Quantity: 0.016, StopPrice: 64900, ReduceOnly: true})
 	e.FollowPlans(context.Background())
@@ -201,20 +215,27 @@ func TestArmed_RecoversAPlacingCutShort(t *testing.T) {
 	assert.Equal(t, "lim-9", p.EntryID)
 	assert.Equal(t, "sl-9", p.StopID)
 	assert.Empty(t, x.placed, "not placed twice")
+	require.NotNil(t, srv.results[armed.ID].Result)
+	assert.Equal(t, "lim-9", srv.results[armed.ID].Result.EntryID)
+	assert.True(t, srv.results[armed.ID].Recovered)
 
 	// Nothing reached it: placed now.
-	e, x, book, _ = setup(t)
+	e, srv, x, book, armed = setup(t)
 	e.FollowPlans(context.Background())
 	assert.Equal(t, []string{"BUY LIMIT 0.016", "SELL STOP 0.016 @ 64900"}, x.placed)
 	assert.Equal(t, "", book.List()[0].Phase)
+	assert.Nil(t, srv.results[armed.ID].Armed)
+	assert.Equal(t, StatusPlaced, srv.proposals[armed.ID].Status)
 
 	// The stop alone: taken back, it ends.
-	e, x, book, _ = setup(t)
+	e, srv, x, book, armed = setup(t)
 	x.rests(&types.Order{ID: "sl-9", Side: types.OrderSideSell, Type: types.OrderTypeStopLoss, Quantity: 0.016, StopPrice: 64900, ReduceOnly: true})
 	e.FollowPlans(context.Background())
 	assert.Equal(t, []string{"sl-9"}, x.cancelled)
 	assert.Empty(t, x.placed)
 	assert.Empty(t, book.List())
+	assert.Equal(t, StatusFailed, srv.proposals[armed.ID].Status)
+	assert.Contains(t, srv.results[armed.ID].Error, "half placed")
 }
 
 // From the user's own order ticket it is refused for now (the AI's

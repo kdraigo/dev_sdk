@@ -830,7 +830,7 @@ func (e *Executor) placeConfirmed(ctx context.Context, p *Proposal) (string, res
 	if err != nil {
 		return StatusFailed, resultDoc{Result: res, Error: err.Error(), Unprotected: errors.Is(err, orderexec.ErrUnprotected)}
 	}
-	e.rest(p.ID, "ai-order", t, res)
+	e.rest(ctx, p.ID, "ai-order", t, res)
 	return StatusPlaced, resultDoc{Result: res}
 }
 

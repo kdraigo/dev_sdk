@@ -235,7 +235,7 @@ func (e *Executor) actConfirmed(ctx context.Context, p *Proposal) (string, resul
 		return StatusPlaced, resultDoc{}
 	}
 	if _, armed := ArmedPlanID(a.OrderID); armed && a.Kind == orderplan.ActCancel {
-		res, err := e.disarm(a.OrderID)
+		res, err := e.disarm(ctx, a.OrderID)
 		if err != nil {
 			return StatusFailed, resultDoc{Error: "not done: " + err.Error()}
 		}

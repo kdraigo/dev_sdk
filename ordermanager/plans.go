@@ -272,7 +272,7 @@ func (e *Executor) openOptions(source, key, id string) orderexec.Options {
 
 // rest records what was just placed, to follow: a limit entry resting with
 // its backstop, or an open position with its stop.
-func (e *Executor) rest(id, source string, t orderplan.Ticket, res *orderexec.Result) {
+func (e *Executor) rest(ctx context.Context, id, source string, t orderplan.Ticket, res *orderexec.Result) {
 	if !e.follows() || res == nil || res.EntryID == "" || res.Flattened || res.StopID == "" {
 		return
 	}
@@ -304,6 +304,7 @@ func (e *Executor) rest(id, source string, t orderplan.Ticket, res *orderexec.Re
 		if old.ID != p.ID && symbolKey(old.Symbol) == symbolKey(p.Symbol) {
 			if old.Phase == PhaseArmed {
 				e.logf("orders: the armed entry %s on %s ends unplaced: another order opened there", old.ID, p.Symbol)
+				e.armedEnded(ctx, old, "another order opened on "+p.Symbol+" before the armed entry's bar closed")
 			} else {
 				e.logf("orders: the earlier plan %s on %s ends: a new position opened there", old.ID, p.Symbol)
 			}

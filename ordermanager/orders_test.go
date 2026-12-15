@@ -223,7 +223,10 @@ func (s *server) Report(_ context.Context, id, executor, status string, result a
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := s.proposals[id]
-	if p == nil || p.Status != StatusConfirmed || p.Executor != executor {
+	// As research_service: a confirmed one, or one reported armed, once more
+	// (bug #112).
+	armed := p != nil && p.Status == StatusPlaced && s.results[id].Armed != nil
+	if p == nil || (p.Status != StatusConfirmed && !armed) || p.Executor != executor {
 		return nil, &APIError{Status: 409, Message: "not a confirmed one of this executor's"}
 	}
 	p.Status = status

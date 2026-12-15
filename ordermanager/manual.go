@@ -196,7 +196,7 @@ func (e *Executor) placeManual(ctx context.Context, r ManualRequest) (string, ma
 	if err != nil {
 		return RequestFailed, manualDoc{Ticket: &t, Result: res, Error: err.Error(), Unprotected: errors.Is(err, orderexec.ErrUnprotected)}
 	}
-	e.rest(r.Request, "manual", t, res)
+	e.rest(ctx, r.Request, "manual", t, res)
 	return RequestPlaced, manualDoc{Ticket: &t, Result: res}
 }
 
@@ -247,7 +247,7 @@ func (e *Executor) actNow(ctx context.Context, r ActNowRequest) (string, manualD
 		return RequestPlaced, manualDoc{Built: &a}
 	}
 	if _, armed := ArmedPlanID(a.OrderID); armed && a.Kind == orderplan.ActCancel {
-		res, err := e.disarm(a.OrderID)
+		res, err := e.disarm(ctx, a.OrderID)
 		if err != nil {
 			return RequestFailed, manualDoc{Built: &a, Error: "not done: " + err.Error()}
 		}
