@@ -49,6 +49,9 @@ type exchange struct {
 	getFails map[string]int
 	gets     map[string]int
 	listErr  error
+	// stale: what the next GetPositions answers instead of positions, once
+	// (a read from before a fill).
+	stale []*types.Position
 }
 
 func (x *exchange) GetHistoricalCandles(_ context.Context, _, _ string, from, to time.Time, tf types.Timeframe) ([]*types.Candle, error) {
@@ -127,6 +130,11 @@ func (x *exchange) GetAccount(context.Context, string, string) (*types.Account, 
 func (x *exchange) GetPositions(context.Context, string) ([]*types.Position, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	if x.stale != nil {
+		s := x.stale
+		x.stale = nil
+		return s, nil
+	}
 	return x.positions, nil
 }
 func (x *exchange) SetLeverage(context.Context, string, string, float64) error { return nil }

@@ -290,7 +290,7 @@ func (e *Executor) stopRules(ctx context.Context, v orderexec.Venue, p *TradePla
 	if trailIn && !tighter(p.TrailLevel, best) {
 		why = append(why, p.Trail.Text(p.Side))
 	}
-	if err := e.moveStop(ctx, v, p, h, stops, best, strings.Join(why, "; ")); err != nil {
+	if err := e.moveStop(ctx, v, p, stops, best, strings.Join(why, "; ")); err != nil {
 		return true, err
 	}
 	for _, i := range due {
@@ -314,7 +314,19 @@ func (p *TradePlan) syncStopMoved() {
 // moveStop places a stop at level for the size left, then takes the old ones
 // back; if the new one cannot be placed, the old one stays. why says what
 // moved it.
-func (e *Executor) moveStop(ctx context.Context, v orderexec.Venue, p *TradePlan, h *orderplan.Held, old []*types.Order, level float64, why string) error {
+//
+// The size left is read again just before: a target can fill after this
+// step read the position (the target that set the rule off, or one that
+// filled meanwhile), and a stop sized from that read would be the size before
+// the fill (bug #113).
+func (e *Executor) moveStop(ctx context.Context, v orderexec.Venue, p *TradePlan, old []*types.Order, level float64, why string) error {
+	h, _, _, err := orderexec.Holdings(ctx, v, p.Venue, p.Symbol)
+	if err != nil {
+		return e.retry(*p, fmt.Errorf("%s: the size left could not be read before the stop moves to %g (%v): the old stop stays", why, level, err))
+	}
+	if h == nil {
+		return e.retry(*p, fmt.Errorf("%s: no position shows before the stop moves to %g: the old stop stays", why, level))
+	}
 	stop, err := v.PlaceOrder(context.WithoutCancel(ctx), &types.OrderRequest{
 		Symbol: p.Symbol, Exchange: p.Venue, Side: exitSide(p.Side), Type: types.OrderTypeStopLoss, StopPrice: level, Quantity: h.Qty, ReduceOnly: true,
 		Reason: map[string]any{"source": p.Source, "plan": p.ID, "action": "stop_rule"},

@@ -82,6 +82,34 @@ func TestStopRules_AfterTargets(t *testing.T) {
 	assert.Equal(t, []string{ruleDone, ruleDone}, pos.StopRulesState)
 }
 
+// Bug #113 (trade R7): the step read the position before target 1 filled,
+// then saw the fill: the stop moved to the entry is for the size left (0.01),
+// read again before it is placed, not the 0.02 of the first read.
+func TestStopRules_TheSizeLeftIsReadAgain(t *testing.T) {
+	e, srv, x, book := binanceManager(t)
+	openRuled(t, e, srv, x, t1ToEntry)
+	fill1(x, 66100, stopAt("sl-2", 64000))
+	x.stale = []*types.Position{{Symbol: "BTCUSDT", Side: "LONG", Size: 0.02, EntryPrice: 64500}}
+	e.FollowPlans(context.Background())
+	assert.Equal(t, "SELL STOP 0.01 @ 65000", x.placed[len(x.placed)-1], "the size left, not the read from before the fill")
+	assert.Equal(t, []string{"sl-2"}, x.cancelled)
+	assert.Equal(t, []string{ruleDone}, book.List()[0].StopState)
+}
+
+// The position gone by the time the stop moves (the last target filled
+// meanwhile): no stop is placed, the old one stays, the rule stays due.
+func TestStopRules_NoPositionBeforeTheMove(t *testing.T) {
+	e, srv, x, book := binanceManager(t)
+	openRuled(t, e, srv, x, t1ToEntry)
+	fill1(x, 66100, stopAt("sl-2", 64000))
+	x.stale = []*types.Position{{Symbol: "BTCUSDT", Side: "LONG", Size: 0.01, EntryPrice: 64500}}
+	x.positions = nil
+	e.FollowPlans(context.Background())
+	assert.Len(t, x.placed, 5, "no new stop")
+	assert.Empty(t, x.cancelled, "the old stop stays")
+	assert.Equal(t, []string{ruleDue}, book.List()[0].StopState)
+}
+
 // +1R (the fill 65000, the stop 64000: 66000) moves the stop to the entry +
 // fees, with no target filled.
 func TestStopRules_PlusOneR(t *testing.T) {
