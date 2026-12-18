@@ -42,8 +42,9 @@ const (
 // MaxConditions is the most conditions one order takes.
 const MaxConditions = 4
 
-// maxConditionWait is how far ahead a time condition may be.
-const maxConditionWait = 7 * 24 * time.Hour
+// MaxConditionWait is how far ahead a time condition may be: an armed entry
+// waits at most this long, and this long when no time is set (ArmUntil).
+const MaxConditionWait = 7 * 24 * time.Hour
 
 // Condition is one rule the order manager checks.
 type Condition struct {
@@ -125,7 +126,7 @@ func checkConditions(c *checks, t *Ticket, conds []Condition, m Market) {
 			k.Timeframe, k.Price = "", 0
 			ok := !k.At.IsZero()
 			if ok && !m.Now.IsZero() {
-				ok = k.At.After(m.Now) && k.At.Sub(m.Now) <= maxConditionWait
+				ok = k.At.After(m.Now) && k.At.Sub(m.Now) <= MaxConditionWait
 			}
 			if k.Applies == OnArm {
 				armTimes++
@@ -262,7 +263,7 @@ func ArmUntil(conds []Condition, from time.Time) time.Time {
 			return k.At.UTC()
 		}
 	}
-	return from.UTC().Add(maxConditionWait)
+	return from.UTC().Add(MaxConditionWait)
 }
 
 // WithoutArm is the conditions once the entry is armed and placed: those on

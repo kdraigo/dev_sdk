@@ -287,7 +287,10 @@ type ManagerState struct {
 	// Armed is the limit entries kept until a bar closes beyond a level:
 	// nothing of them is on the exchange yet (armed.go).
 	Armed []ArmedState `json:"armed,omitempty"`
-	At    time.Time    `json:"at"`
+	// Limits is what this manager allows (its orders file), for the AI to
+	// read before it proposes.
+	Limits *ManagerLimits `json:"limits,omitempty"`
+	At     time.Time      `json:"at"`
 }
 
 // RestingState is one limit entry the manager follows.
@@ -389,8 +392,8 @@ func (e *Executor) AsManager(name string) *Executor {
 // holds.
 func (e *Executor) State(ctx context.Context) (ManagerState, error) {
 	s := ManagerState{Name: e.name, Venue: e.cfg.Venue, Network: e.cfg.Network, RequireStop: e.cfg.StopRequired(), At: e.now().UTC(),
-		AcceptProposalsFrom: e.cfg.AcceptsFrom(),
-		Positions:           []PositionState{}, OpenOrders: []OrderState{}}
+		AcceptProposalsFrom: e.cfg.AcceptsFrom(), Limits: e.limitsState(),
+		Positions: []PositionState{}, OpenOrders: []OrderState{}}
 	v, err := e.venues(ctx, "BTCUSDT")
 	if err != nil {
 		return s, err

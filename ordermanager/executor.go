@@ -135,6 +135,10 @@ type Executor struct {
 	connected    bool
 	lastErr      string
 	busy         map[string]bool
+	// tradFi checks whether the account may trade TradFi perpetuals
+	// (WithTradFi); tradFiStatus is what it last said.
+	tradFi       func(ctx context.Context) error
+	tradFiStatus string
 }
 
 // New makes an executor. logf may be nil.
@@ -646,6 +650,12 @@ func (e *Executor) Run(ctx context.Context) {
 			e.runState(ctx)
 		}()
 		defer func() { <-stateDone }()
+		tradFiDone := make(chan struct{})
+		go func() {
+			defer close(tradFiDone)
+			e.runTradFi(ctx)
+		}()
+		defer func() { <-tradFiDone }()
 	}
 	if e.plans != nil {
 		plansDone := make(chan struct{})
