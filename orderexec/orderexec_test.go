@@ -181,6 +181,33 @@ func TestSnapshot(t *testing.T) {
 	assert.Equal(t, orderplan.Account{Available: 480}, a, "a gain is no loss")
 }
 
+// accessVenue is a venue that can tell the exchange refuses the account on a
+// contract (Binance's TradFi-Perps agreement).
+type accessVenue struct {
+	*venue
+	refused error
+	asked   *types.Contract
+}
+
+func (v *accessVenue) OrderAccess(_ context.Context, c *types.Contract) error {
+	v.asked = c
+	return v.refused
+}
+
+func TestSnapshotAccess(t *testing.T) {
+	v := &accessVenue{venue: &venue{contract: types.Contract{TickSize: 0.01, StepSize: 0.001, MinQty: 0.001, Mark: 3677, Type: "TRADIFI_PERPETUAL"}, free: 300}}
+	m, _, err := Snapshot(context.Background(), v, "binance_futures", "XAUUSDT", time.Now())
+	require.NoError(t, err)
+	assert.Empty(t, m.Refused)
+	require.NotNil(t, v.asked)
+	assert.Equal(t, "TRADIFI_PERPETUAL", v.asked.Type, "the contract read is the one asked about")
+
+	v.refused = errors.New("this account has not signed Binance's TradFi-Perps agreement")
+	m, _, err = Snapshot(context.Background(), v, "binance_futures", "XAUUSDT", time.Now())
+	require.NoError(t, err, "a refusal is a failed check, not a failed read")
+	assert.Equal(t, "this account has not signed Binance's TradFi-Perps agreement", m.Refused)
+}
+
 func TestOpen_Protected(t *testing.T) {
 	v := &venue{entry: filled}
 	res, err := Open(context.Background(), v, ticket(orderplan.Long), fast())

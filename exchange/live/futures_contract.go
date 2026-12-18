@@ -49,6 +49,7 @@ func (b *BinanceFuturesClient) Contract(ctx context.Context, exchange, symbol st
 		if s.Status != "TRADING" {
 			return nil, fmt.Errorf("%s is not trading on Binance futures (status %s)", sym, s.Status)
 		}
+		c.Type = string(s.ContractType)
 		if lot := s.LotSizeFilter(); lot != nil {
 			c.StepSize = parseFloat(lot.StepSize)
 			c.MinQty = parseFloat(lot.MinQuantity)

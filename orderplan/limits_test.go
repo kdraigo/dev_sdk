@@ -82,6 +82,24 @@ func TestMarkets(t *testing.T) {
 	assert.False(t, Passed(Recheck(tk, btc, acc, l, Tolerance{PriceDrift: 0.003, RiskSlack: 0.1})), "a market taken off the list is refused at placing")
 }
 
+// The exchange's refusal of the account on a contract (Binance's TradFi-Perps
+// agreement, wiki bug #95) fails the ticket in its own words, before the user
+// is asked, on a manual order too, and again at placing.
+func TestAccountRefused(t *testing.T) {
+	why := "this account has not signed Binance's TradFi-Perps agreement"
+	m := btc
+	m.Refused = why
+	tk := Build(longPlan(), m, acc, lim)
+	assert.Equal(t, []string{"account"}, failed(tk))
+	assert.Equal(t, why, tk.Checks[len(tk.Checks)-1].Detail)
+
+	assert.Equal(t, []string{"account"}, failed(BuildManual(manualLong(), m, acc, lim, true)))
+
+	tk = Build(longPlan(), btc, acc, lim)
+	require.True(t, tk.OK, "%v", tk.Checks)
+	assert.Equal(t, []string{"account"}, failedNames(Recheck(tk, m, acc, lim, Tolerance{PriceDrift: 0.003, RiskSlack: 0.1})))
+}
+
 // ── manual orders ────────────────────────────────────────────────────────────
 
 func manualLong() Manual {

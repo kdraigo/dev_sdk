@@ -69,6 +69,9 @@ func BuildManual(o Manual, m Market, a Account, l Limits, requireStop bool) Tick
 	if !marketAllowed(c, t.Symbol, l) {
 		return t.finish(c)
 	}
+	if !accountAllowed(c, m) {
+		return t.finish(c)
+	}
 
 	long := o.Side == Long
 	if o.EntryType == AtLimit {

@@ -39,6 +39,13 @@ type Venue interface {
 	RealizedPnL(ctx context.Context, exchange string, since time.Time) (float64, error)
 }
 
+// AccessChecker is a venue that can tell, before an order, that the exchange
+// will refuse this account on a contract (dev_sdk's BinanceFuturesClient:
+// the TradFi-Perps agreement). An error is that refusal, in words.
+type AccessChecker interface {
+	OrderAccess(ctx context.Context, c *types.Contract) error
+}
+
 // Settlement is the asset the perpetuals here are margined in.
 const Settlement = "USDT"
 
@@ -56,6 +63,13 @@ func Snapshot(ctx context.Context, v Venue, exchange, symbol string, now time.Ti
 	m = orderplan.Market{
 		TickSize: c.TickSize, StepSize: c.StepSize, MinQty: c.MinQty, MinNotional: c.MinNotional,
 		MaxLeverage: c.MaxLeverage, MaintenanceMargin: c.MaintenanceMargin, Mark: c.Mark, Now: now,
+	}
+	// A refusal known now fails the ticket's checks before the user is asked
+	// to confirm it (wiki bug #95), and again at placing.
+	if ac, ok := v.(AccessChecker); ok {
+		if err := ac.OrderAccess(ctx, c); err != nil {
+			m.Refused = err.Error()
+		}
 	}
 
 	acct, err := v.GetAccount(ctx, exchange, Settlement)

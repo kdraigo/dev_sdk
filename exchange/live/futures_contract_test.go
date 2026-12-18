@@ -113,7 +113,7 @@ func TestBinanceContractAndRealized(t *testing.T) {
 	c, err := b.Contract(ctx, "binance_futures", "BTC/USDT")
 	require.NoError(t, err)
 	assert.Equal(t, types.Contract{Exchange: "binance_futures", Symbol: "BTCUSDT", TickSize: 0.1, StepSize: 0.001, MinQty: 0.001, MinNotional: 100,
-		MaxLeverage: 125, MaintenanceMargin: 0.004, Mark: 64998.5}, *c)
+		MaxLeverage: 125, MaintenanceMargin: 0.004, Mark: 64998.5, Type: "PERPETUAL"}, *c)
 
 	brackets = false
 	c, err = b.Contract(ctx, "binance_futures", "BTCUSDT")
@@ -167,7 +167,7 @@ func TestBinanceContractTradFi(t *testing.T) {
 	c, err := b.Contract(ctx, "binance_futures", "XAU/USDT")
 	require.NoError(t, err)
 	assert.Equal(t, types.Contract{Exchange: "binance_futures", Symbol: "XAUUSDT", TickSize: 0.01, StepSize: 0.001, MinQty: 0.001, MinNotional: 5,
-		MaxLeverage: 100, MaintenanceMargin: 0.005, Mark: 3677.28}, *c)
+		MaxLeverage: 100, MaintenanceMargin: 0.005, Mark: 3677.28, Type: "TRADIFI_PERPETUAL"}, *c)
 
 	_, err = b.Contract(ctx, "binance_futures", "BTCUSDT_261225")
 	assert.ErrorContains(t, err, "is a CURRENT_QUARTER contract; orders here are on perpetuals only")

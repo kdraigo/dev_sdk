@@ -91,6 +91,10 @@ type Market struct {
 	// Now is when it was read (a time condition must be after it); zero
 	// skips that check.
 	Now time.Time
+	// Refused is the exchange's refusal of this account on the contract, in
+	// words, when the venue could tell before an order (Binance's TradFi-Perps
+	// agreement not signed); empty: none known.
+	Refused string
 }
 
 // DefaultMaintenanceMargin is used when the contract's rate is not known. It
@@ -255,6 +259,9 @@ func Build(p Plan, m Market, a Account, l Limits) Ticket {
 	if !marketAllowed(c, t.Symbol, l) {
 		return t.finish(c)
 	}
+	if !accountAllowed(c, m) {
+		return t.finish(c)
+	}
 
 	t.Stop = nearest(p.Stop, m.TickSize)
 	t.Target = nearest(p.Target, m.TickSize)
@@ -384,6 +391,15 @@ func marketAllowed(c *checks, symbol string, l Limits) bool {
 	return c.add("market allowed", l.Allows(symbol), fmt.Sprintf("%s is among your markets (%s)", symbol, strings.Join(l.Markets, ", ")))
 }
 
+// accountAllowed adds the exchange's refusal of this account on the contract
+// as a failed check, when the venue told one (Market.Refused).
+func accountAllowed(c *checks, m Market) bool {
+	if m.Refused == "" {
+		return true
+	}
+	return c.add("account", false, m.Refused)
+}
+
 // ordersToday adds the MaxOrdersPerDay check when the limit is set.
 func ordersToday(c *checks, a Account, l Limits) {
 	if l.MaxOrdersPerDay > 0 {
@@ -447,6 +463,7 @@ func Recheck(t Ticket, m Market, a Account, l Limits, tol Tolerance) []Check {
 	c.add("size", notional <= l.MaxNotional*(1+tol.PriceDrift) && risk <= limit*(1+tol.RiskSlack),
 		fmt.Sprintf("worth %.2f USDT, %.2f USDT lost if the stop fills (limit %.2f, %.0f%% slack)", notional, risk, limit, 100*tol.RiskSlack))
 	marketAllowed(c, t.Symbol, l)
+	accountAllowed(c, m)
 	c.add("leverage", t.Leverage <= l.MaxLeverage && (m.MaxLeverage <= 0 || t.Leverage <= m.MaxLeverage), fmt.Sprintf("%vx", t.Leverage))
 	c.add("margin", notional/t.Leverage <= a.Available, fmt.Sprintf("%.2f USDT of margin, %.2f USDT free", notional/t.Leverage, a.Available))
 	c.add("one position per contract", !a.PositionOnSymbol, "no position is open on "+t.Symbol+" yet")

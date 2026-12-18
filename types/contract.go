@@ -19,4 +19,8 @@ type Contract struct {
 	// a higher one so its liquidation estimate errs near.
 	MaintenanceMargin float64
 	Mark              float64
+	// Type is the venue's contract type when it names one: on Binance
+	// PERPETUAL, or TRADIFI_PERPETUAL for gold, oil, stocks and ETFs, which an
+	// account trades only once it signed Binance's TradFi-Perps agreement.
+	Type string
 }
