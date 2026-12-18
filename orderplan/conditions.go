@@ -43,8 +43,14 @@ const (
 const MaxConditions = 4
 
 // MaxConditionWait is how far ahead a time condition may be: an armed entry
-// waits at most this long, and this long when no time is set (ArmUntil).
+// waits at most this long.
 const MaxConditionWait = 7 * 24 * time.Hour
+
+// DefaultArmWait is how long an armed entry waits for its bar when the order
+// names no time (agent feedback F2, 2026-12-18: a week let a stale breakout
+// fire). The proposal carries it as the arm's own time, so the approval card
+// shows when it ends and the hash binds it.
+const DefaultArmWait = 48 * time.Hour
 
 // Condition is one rule the order manager checks.
 type Condition struct {
@@ -179,6 +185,10 @@ func checkConditions(c *checks, t *Ticket, conds []Condition, m Market) {
 		}
 		out = append(out, k)
 	}
+	// An arm with no time of its own gets DefaultArmWait, written out.
+	if _, armedOut := armOf(out); armedOut && armTimes == 0 && !m.Now.IsZero() && len(out) < MaxConditions {
+		out = append(out, Condition{Kind: AtTime, Applies: OnArm, At: m.Now.UTC().Add(DefaultArmWait).Truncate(time.Minute)})
+	}
 	t.Conditions = out
 }
 
@@ -256,14 +266,14 @@ func (t Ticket) Armed() (Condition, bool) {
 }
 
 // ArmUntil is when an armed entry stops waiting for its bar: the time on its
-// arm, or 7 days after from.
+// arm, or DefaultArmWait after from (a ticket built without the market's time).
 func ArmUntil(conds []Condition, from time.Time) time.Time {
 	for _, k := range conds {
 		if k.Applies == OnArm && k.Kind == AtTime && !k.At.IsZero() {
 			return k.At.UTC()
 		}
 	}
-	return from.UTC().Add(MaxConditionWait)
+	return from.UTC().Add(DefaultArmWait)
 }
 
 // WithoutArm is the conditions once the entry is armed and placed: those on

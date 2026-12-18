@@ -46,7 +46,7 @@ func TestArmed_PlacedOnceItsBarCloses(t *testing.T) {
 	doc := srv.results[id]
 	require.NotNil(t, doc.Armed)
 	assert.Equal(t, "place the limit entry once a 1h bar closes above 65600", doc.Armed.When)
-	assert.Equal(t, t0.Add(7*24*time.Hour), doc.Armed.Until, "7 days without a time on the arm")
+	assert.Equal(t, t0.Add(48*time.Hour).Truncate(time.Minute), doc.Armed.Until, "48 hours without a time on the arm (the proposal's default, F2)")
 	p := book.List()[0]
 	assert.Equal(t, PhaseArmed, p.Phase)
 	assert.Equal(t, 0.016, p.Qty, "sized at the confirmation: 10 USDT over 600")

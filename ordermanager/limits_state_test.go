@@ -25,12 +25,12 @@ func TestState_Limits(t *testing.T) {
 	assert.Equal(t, ManagerLimits{
 		RiskPerTrade: 10, RiskPerMarket: map[string]float64{"XAUUSDT": 2}, MaxPositionValue: 2000, Leverage: 3, MaxLeverage: 5,
 		MaxOpenPositions: 2, MaxDailyLoss: 50, MaxEntryGap: 0.005, MaxLimitGap: 0.05, MinStopGap: 0.002,
-		Markets: []string{"BTCUSDT", "XAUUSDT"}, PriceDrift: 0.003, RiskSlack: 0.1, LimitRestHours: 24, ArmMaxDays: 7,
+		Markets: []string{"BTCUSDT", "XAUUSDT"}, PriceDrift: 0.003, RiskSlack: 0.1, LimitRestHours: 24, ArmMaxDays: 7, ArmDefaultHours: 48,
 	}, *s.Limits)
 	raw, err := json.Marshal(s)
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), `"limits":{"risk_per_trade":10,"risk_per_market":{"XAUUSDT":2},"max_position_value":2000,`)
-	assert.Contains(t, string(raw), `"limit_rest_hours":24,"arm_max_days":7,"auto_allowed":false}`, "TradFi unknown: left out")
+	assert.Contains(t, string(raw), `"limit_rest_hours":24,"arm_max_days":7,"arm_default_hours":48,"auto_allowed":false}`, "TradFi unknown: left out")
 
 	s.Limits.RiskPerMarket["XAUUSDT"], s.Limits.Markets[0] = 9, "ETHUSDT"
 	assert.Equal(t, 2.0, e.cfg.Limits.RiskPerMarket["XAUUSDT"], "the report is a copy")

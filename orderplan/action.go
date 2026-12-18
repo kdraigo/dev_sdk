@@ -167,7 +167,9 @@ func targetChecks(c *checks, a Action, h Held, m Market, l Limits) {
 		c.add("side", a.Target > 0 && a.Target < m.Mark, fmt.Sprintf("the target %s is below the price now, %s", px(a.Target, m), px(m.Mark, m)))
 	}
 	gap := math.Abs(a.Target-m.Mark) / m.Mark
-	c.add("gap", gap >= l.MinStopGap && gap > 0, fmt.Sprintf("the target is %.2f%% from the price now (at least %.2f%%)", 100*gap, 100*l.MinStopGap))
+	far := gap >= l.MinStopGap && gap > 0
+	c.add("gap", far, fmt.Sprintf("the target is %.2f%% from the price now (at least %.2f%%)", 100*gap, 100*l.MinStopGap)+
+		passes(far, "target", beyondGap(h.Side != Long, m.Mark, l.MinStopGap, m.TickSize), m))
 }
 
 func newAction(kind ActionKind, venue, symbol string, m Market) Action {
@@ -192,7 +194,9 @@ func stopChecks(c *checks, a Action, h Held, m Market, l Limits) {
 		c.add("side", a.Stop > m.Mark, fmt.Sprintf("the new stop %s is above the price now, %s", px(a.Stop, m), px(m.Mark, m)))
 	}
 	gap := math.Abs(m.Mark-a.Stop) / m.Mark
-	c.add("gap", gap >= l.MinStopGap && gap > 0, fmt.Sprintf("the new stop is %.2f%% from the price now (at least %.2f%%)", 100*gap, 100*l.MinStopGap))
+	far := gap >= l.MinStopGap && gap > 0
+	c.add("gap", far, fmt.Sprintf("the new stop is %.2f%% from the price now (at least %.2f%%)", 100*gap, 100*l.MinStopGap)+
+		passes(far, "stop", beyondGap(long, m.Mark, l.MinStopGap, m.TickSize), m))
 	if h.Liquidation > 0 {
 		if long {
 			c.add("liquidation", a.Stop > h.Liquidation, fmt.Sprintf("the new stop %s comes before the liquidation, %s", px(a.Stop, m), px(h.Liquidation, m)))

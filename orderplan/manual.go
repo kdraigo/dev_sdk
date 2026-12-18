@@ -83,7 +83,9 @@ func BuildManual(o Manual, m Market, a Account, l Limits, requireStop bool) Tick
 		} else {
 			c.add("limit side", t.Entry >= m.Mark, fmt.Sprintf("a sell limit at %s rests at or above the price now, %s", px(t.Entry, m), px(m.Mark, m)))
 		}
-		c.add("entry", gap <= l.MaxLimitGap, fmt.Sprintf("the limit %s is %.2f%% from the price now (at most %.2f%%)", px(t.Entry, m), 100*gap, 100*l.MaxLimitGap))
+		near := gap <= l.MaxLimitGap
+		c.add("entry", near, fmt.Sprintf("the limit %s is %.2f%% from the price now (at most %.2f%%)", px(t.Entry, m), 100*gap, 100*l.MaxLimitGap)+
+			passes(near, "limit", withinGap(t.Entry, m.Mark, l.MaxLimitGap, m.TickSize), m))
 	} else {
 		t.Price = m.Mark
 	}
@@ -111,7 +113,9 @@ func BuildManual(o Manual, m Market, a Account, l Limits, requireStop bool) Tick
 			c.add("stop side", t.Stop > t.Price && t.Stop > m.Mark, fmt.Sprintf("the stop %s is above the entry %s and the price now", px(t.Stop, m), px(t.Price, m)))
 		}
 		stopGap := math.Abs(t.Price-t.Stop) / t.Price
-		c.add("stop distance", stopGap >= l.MinStopGap, fmt.Sprintf("the stop is %.2f%% from the entry (at least %.2f%%)", 100*stopGap, 100*l.MinStopGap))
+		stopOK := stopGap >= l.MinStopGap
+		c.add("stop distance", stopOK, fmt.Sprintf("the stop is %.2f%% from the entry (at least %.2f%%)", 100*stopGap, 100*l.MinStopGap)+
+			passes(stopOK, "stop", beyondGap(long, t.Price, l.MinStopGap, m.TickSize), m))
 	}
 	if t.Target > 0 {
 		if long {

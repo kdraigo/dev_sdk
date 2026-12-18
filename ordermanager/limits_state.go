@@ -43,9 +43,10 @@ type ManagerLimits struct {
 	RiskSlack  float64 `json:"risk_slack"`
 	// LimitRestHours is how long a placed limit entry rests before it is
 	// cancelled unfilled; ArmMaxDays the longest an armed entry waits for its
-	// bar, and how long it waits when the order names no time.
-	LimitRestHours float64 `json:"limit_rest_hours"`
-	ArmMaxDays     float64 `json:"arm_max_days"`
+	// bar, ArmDefaultHours how long when the order names no time.
+	LimitRestHours  float64 `json:"limit_rest_hours"`
+	ArmMaxDays      float64 `json:"arm_max_days"`
+	ArmDefaultHours float64 `json:"arm_default_hours"`
 	// AutoAllowed: it places without the user's Confirm.
 	AutoAllowed bool `json:"auto_allowed"`
 	// TradFi is whether the account may trade TradFi perpetuals (gold, oil,
@@ -69,7 +70,7 @@ func (e *Executor) limitsState() *ManagerLimits {
 		MaxOpenPositions: l.MaxOpenPositions, MaxDailyLoss: l.MaxDailyLoss, MaxOrdersPerDay: l.MaxOrdersPerDay,
 		MinRewardToRisk: l.MinRewardToRisk, MaxEntryGap: l.MaxEntryGap, MaxLimitGap: l.MaxLimitGap, MinStopGap: l.MinStopGap,
 		PriceDrift: e.cfg.Tolerance.PriceDrift, RiskSlack: e.cfg.Tolerance.RiskSlack,
-		LimitRestHours: limitTTL.Hours(), ArmMaxDays: orderplan.MaxConditionWait.Hours() / 24,
+		LimitRestHours: limitTTL.Hours(), ArmMaxDays: orderplan.MaxConditionWait.Hours() / 24, ArmDefaultHours: orderplan.DefaultArmWait.Hours(),
 		AutoAllowed: e.cfg.AutoAllowed,
 	}
 	if len(l.RiskPerMarket) > 0 {

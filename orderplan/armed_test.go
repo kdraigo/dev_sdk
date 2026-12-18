@@ -25,8 +25,17 @@ func TestBuild_Armed(t *testing.T) {
 	assert.Equal(t, Condition{Kind: CloseBelow, Timeframe: "1d", Price: 99000, Applies: OnArm}, arm)
 	assert.Equal(t, "place the limit entry once a 1d bar closes below 99000", arm.Text())
 	assert.Empty(t, failedNames(VerifyShape(tk)), "the server's check passes")
-	assert.Equal(t, condNow.Add(7*24*time.Hour), ArmUntil(tk.Conditions, condNow))
+	// No time on the arm: the proposal carries the 48-hour default as the
+	// arm's own time (F2), so the card shows it and the hash binds it.
+	require.Len(t, tk.Conditions, 2)
+	assert.Equal(t, Condition{Kind: AtTime, At: condNow.Add(48 * time.Hour), Applies: OnArm}, tk.Conditions[1])
+	assert.Equal(t, condNow.Add(48*time.Hour), ArmUntil(tk.Conditions, condNow.Add(time.Hour)), "the ticket's time, not the arming's")
+	assert.Equal(t, condNow.Add(48*time.Hour), ArmUntil(nil, condNow), "no time at all: the default from then")
 	assert.Empty(t, WithoutArm(tk.Conditions))
+	again := Build(armedShort(), condMarket(), acc, lim)
+	assert.Equal(t, tk.Hash, again.Hash, "built twice at the same time, the same ticket")
+	assert.Equal(t, 1, countArmTimes(Build(Plan{Venue: tk.Venue, Symbol: tk.Symbol, Side: tk.Side, EntryType: AtLimit, Entry: tk.Entry, Stop: tk.Stop, Target: tk.Target, Conditions: tk.Conditions}, condMarket(), acc, lim).Conditions),
+		"a ticket's conditions built again keep one time")
 
 	// A time on the arm ends the wait then; entry and position conditions
 	// come along (counted from the placing).
@@ -40,6 +49,7 @@ func TestBuild_Armed(t *testing.T) {
 	require.True(t, tk.OK, "%v", tk.Checks)
 	assert.Equal(t, until, ArmUntil(tk.Conditions, condNow))
 	assert.Equal(t, "stop waiting at 2026-12-02 10:00 UTC if no bar armed it (nothing placed)", tk.Conditions[1].Text())
+	assert.Equal(t, 1, countArmTimes(tk.Conditions), "its own time: no default beside it")
 	assert.Len(t, WithoutArm(tk.Conditions), 2)
 	assert.Empty(t, failedNames(VerifyShape(tk)))
 
@@ -126,4 +136,14 @@ func TestArmed_NotFromTheTicketOrARulesChange(t *testing.T) {
 		RulesChange{Conditions: []Condition{{Kind: CloseAbove, Timeframe: "1h", Price: 95, Applies: OnArm}}}, r7Market, actLimits)
 	assert.False(t, a.OK)
 	assert.Contains(t, failedNames(a.Checks), "condition 1")
+}
+
+func countArmTimes(conds []Condition) int {
+	n := 0
+	for _, k := range conds {
+		if k.Applies == OnArm && k.Kind == AtTime {
+			n++
+		}
+	}
+	return n
 }

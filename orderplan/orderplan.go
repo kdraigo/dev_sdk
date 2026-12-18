@@ -294,14 +294,18 @@ func Build(p Plan, m Market, a Account, l Limits) Ticket {
 		} else {
 			c.add("price now", t.Target < m.Mark && m.Mark < t.Stop, fmt.Sprintf("the price now, %s, is between the target and the stop", px(m.Mark, m)))
 		}
-		c.add("entry", gap <= l.MaxEntryGap, fmt.Sprintf("the drawn entry %s is %.2f%% from the price now (at most %.2f%% for an entry at market)", px(entry, m), 100*gap, 100*l.MaxEntryGap))
+		near := gap <= l.MaxEntryGap
+		c.add("entry", near, fmt.Sprintf("the drawn entry %s is %.2f%% from the price now (at most %.2f%% for an entry at market)", px(entry, m), 100*gap, 100*l.MaxEntryGap)+
+			passes(near, "entry", withinGap(entry, m.Mark, l.MaxEntryGap, m.TickSize), m))
 	} else if arm, armed := armOf(p.Conditions); armed && arm.Price > 0 {
 		// An armed limit is placed once a bar closed beyond its level, so it
 		// is measured from the level, not from the price now; the conditions
 		// check which side of it the limit rests on.
 		level := nearest(arm.Price, m.TickSize)
 		armGap := math.Abs(entry-level) / level
-		c.add("entry", armGap <= l.MaxLimitGap, fmt.Sprintf("the limit %s is %.2f%% from the level %s that arms it (at most %.2f%%)", px(entry, m), 100*armGap, px(level, m), 100*l.MaxLimitGap))
+		near := armGap <= l.MaxLimitGap
+		c.add("entry", near, fmt.Sprintf("the limit %s is %.2f%% from the level %s that arms it (at most %.2f%%)", px(entry, m), 100*armGap, px(level, m), 100*l.MaxLimitGap)+
+			passes(near, "limit", withinGap(entry, level, l.MaxLimitGap, m.TickSize), m))
 	} else {
 		// A limit above the price for a long (below for a short) would fill at
 		// once: that is a market entry, or a breakout, neither of which this
@@ -311,10 +315,14 @@ func Build(p Plan, m Market, a Account, l Limits) Ticket {
 		} else {
 			c.add("limit side", entry >= m.Mark, fmt.Sprintf("a sell limit at %s rests at or above the price now, %s", px(entry, m), px(m.Mark, m)))
 		}
-		c.add("entry", gap <= l.MaxLimitGap, fmt.Sprintf("the limit %s is %.2f%% from the price now (at most %.2f%%)", px(entry, m), 100*gap, 100*l.MaxLimitGap))
+		near := gap <= l.MaxLimitGap
+		c.add("entry", near, fmt.Sprintf("the limit %s is %.2f%% from the price now (at most %.2f%%)", px(entry, m), 100*gap, 100*l.MaxLimitGap)+
+			passes(near, "limit", withinGap(entry, m.Mark, l.MaxLimitGap, m.TickSize), m))
 	}
 	stopGap := math.Abs(t.Price-t.Stop) / t.Price
-	c.add("stop distance", stopGap >= l.MinStopGap && t.Stop != t.Price, fmt.Sprintf("the stop is %.2f%% from the entry (at least %.2f%%)", 100*stopGap, 100*l.MinStopGap))
+	stopOK := stopGap >= l.MinStopGap && t.Stop != t.Price
+	c.add("stop distance", stopOK, fmt.Sprintf("the stop is %.2f%% from the entry (at least %.2f%%)", 100*stopGap, 100*l.MinStopGap)+
+		passes(stopOK, "stop", beyondGap(long, t.Price, l.MinStopGap, m.TickSize), m))
 	targetSides(c, &t, m)
 	checkConditions(c, &t, p.Conditions, m)
 	checkStopRules(c, &t, p.StopRules, m)
