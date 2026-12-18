@@ -15,6 +15,12 @@ import (
 // placing it needs from the venue (the AI-orders executor, dev_sdk/orderexec).
 // They read only; nothing here places, cancels or changes a setting.
 
+// isBinancePerpetual reports whether a Binance USDⓈ-M contract type is one
+// orders may go to: the crypto perpetuals and the TradFi perpetuals.
+func isBinancePerpetual(contractType string) bool {
+	return contractType == "PERPETUAL" || contractType == "TRADIFI_PERPETUAL"
+}
+
 // Contract reads a Binance USDⓈ-M perpetual's rules, its first leverage
 // bracket (max leverage, maintenance margin rate) and its mark price now.
 func (b *BinanceFuturesClient) Contract(ctx context.Context, exchange, symbol string) (*types.Contract, error) {
@@ -33,7 +39,11 @@ func (b *BinanceFuturesClient) Contract(ctx context.Context, exchange, symbol st
 		if s.Symbol != sym {
 			continue
 		}
-		if string(s.ContractType) != "PERPETUAL" {
+		// Binance lists gold, oil, stocks and ETFs as TRADIFI_PERPETUAL:
+		// USDT-settled perpetuals with funding like the crypto ones, open to an
+		// account once it signed Binance's TradFi-Perps agreement. Delivery
+		// (quarterly) contracts stay refused.
+		if !isBinancePerpetual(string(s.ContractType)) {
 			return nil, fmt.Errorf("%s on Binance futures is a %s contract; orders here are on perpetuals only", sym, s.ContractType)
 		}
 		if s.Status != "TRADING" {

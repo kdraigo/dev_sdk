@@ -127,3 +127,48 @@ func TestBinanceContractAndRealized(t *testing.T) {
 	require.NoError(t, err)
 	assert.InDelta(t, -20.5, got, 1e-9, "transfers are not trading")
 }
+
+// Gold, oil and stocks are TRADIFI_PERPETUAL on Binance: read like any
+// perpetual. A quarterly delivery contract is still refused.
+func TestBinanceContractTradFi(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body any
+		switch r.URL.Path {
+		case "/fapi/v1/exchangeInfo":
+			body = map[string]any{"symbols": []any{
+				map[string]any{
+					"symbol": "XAUUSDT", "status": "TRADING", "contractType": "TRADIFI_PERPETUAL",
+					"filters": []any{
+						map[string]any{"filterType": "PRICE_FILTER", "tickSize": "0.01", "minPrice": "0.01", "maxPrice": "1000000"},
+						map[string]any{"filterType": "LOT_SIZE", "stepSize": "0.001", "minQty": "0.001", "maxQty": "1000"},
+						map[string]any{"filterType": "MIN_NOTIONAL", "notional": "5"},
+					},
+				},
+				map[string]any{"symbol": "BTCUSDT_261225", "status": "TRADING", "contractType": "CURRENT_QUARTER"},
+			}}
+		case "/fapi/v1/premiumIndex":
+			body = map[string]any{"symbol": r.URL.Query().Get("symbol"), "markPrice": "3677.28"}
+		case "/fapi/v1/leverageBracket":
+			body = map[string]any{"symbol": "XAUUSDT", "brackets": []any{
+				map[string]any{"bracket": 1, "initialLeverage": 100, "maintMarginRatio": 0.005},
+			}}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+		_ = json.NewEncoder(w).Encode(body)
+	}))
+	t.Cleanup(srv.Close)
+
+	b := NewBinanceFuturesClient(&types.Config{Environment: types.EnvTestBinanceFutures})
+	b.client = newFuturesClient(types.Credentials{APIKey: "k", APISecret: "s"})
+	b.client.BaseURL = srv.URL
+	ctx := context.Background()
+
+	c, err := b.Contract(ctx, "binance_futures", "XAU/USDT")
+	require.NoError(t, err)
+	assert.Equal(t, types.Contract{Exchange: "binance_futures", Symbol: "XAUUSDT", TickSize: 0.01, StepSize: 0.001, MinQty: 0.001, MinNotional: 5,
+		MaxLeverage: 100, MaintenanceMargin: 0.005, Mark: 3677.28}, *c)
+
+	_, err = b.Contract(ctx, "binance_futures", "BTCUSDT_261225")
+	assert.ErrorContains(t, err, "is a CURRENT_QUARTER contract; orders here are on perpetuals only")
+}
