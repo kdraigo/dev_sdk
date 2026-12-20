@@ -121,6 +121,9 @@ type PlanRequest struct {
 	StopRules []orderplan.StopRule `json:"stop_rules,omitempty"`
 	// Trail moves the stop after each closed bar once it started (3b).
 	Trail *orderplan.Trail `json:"trail,omitempty"`
+	// Replaces is a resting or armed entry on the same contract that this
+	// order takes the place of (F3): its exchange order id, or armed:<plan>.
+	Replaces string `json:"replaces,omitempty"`
 }
 
 // builds is what an event asks the order manager to build: a "build" event,

@@ -319,13 +319,17 @@ func (s HTTPServer) Report(ctx context.Context, id, executor, status string, res
 // the way.
 const CapChecksOrigin = "checks_origin"
 
+// CapReplaces: the order manager builds an order that replaces a resting or
+// armed entry (PlanRequest.Replaces), so kdraigo may send it one.
+const CapReplaces = "replaces"
+
 func (s HTTPServer) Events(ctx context.Context, executor string) (io.ReadCloser, error) {
 	q := url.Values{"executor": {executor}}
 	if s.Kind != "" {
 		q.Set("kind", s.Kind)
 	}
 	if s.Kind == KindManager {
-		q.Set("caps", CapChecksOrigin)
+		q.Set("caps", CapChecksOrigin+","+CapReplaces)
 	}
 	req, err := s.request(ctx, http.MethodGet, api+"/orders/executor/events", q, nil)
 	if err != nil {

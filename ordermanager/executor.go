@@ -580,10 +580,17 @@ func (e *Executor) build(ctx context.Context, r BuildRequest) (string, requestDo
 	if err != nil {
 		return RequestFailed, requestDoc{Error: fmt.Sprintf("%s: %v", e.cfg.Venue, err)}
 	}
+	var replaces *orderplan.Replaced
+	if p.Replaces != "" {
+		if replaces, err = e.replaceable(ctx, v, p.Venue, p.Pair, p.Replaces); err != nil {
+			return RequestRefused, requestDoc{Error: err.Error()}
+		}
+		a.Available += e.freedMargin(*replaces)
+	}
 	t := orderplan.Build(orderplan.Plan{
 		Venue: p.Venue, Symbol: p.Pair, Side: p.Side, EntryType: p.EntryType,
 		Entry: p.Entry, Stop: p.Stop, Target: p.Target, Risk: p.Risk, Targets: p.Targets, StopToEntry: p.StopToEntry, Conditions: p.Conditions,
-		StopRules: p.StopRules, Trail: p.Trail,
+		StopRules: p.StopRules, Trail: p.Trail, Replaces: replaces,
 	}, m, a, e.cfg.Limits.Plan())
 	if !t.OK {
 		return RequestRefused, requestDoc{Ticket: &t, Error: "the order did not pass its checks, so nothing was proposed:\n" + failedChecks(t.Checks)}
@@ -726,6 +733,9 @@ type resultDoc struct {
 	// Armed: the order was kept, armed; nothing is on the exchange until its
 	// bar closes (armed.go).
 	Armed *ArmedDoc `json:"armed,omitempty"`
+	// Replaced is the entry the order replaced (F3), set once that entry was
+	// cancelled or ended, even when the new order then failed.
+	Replaced string `json:"replaced,omitempty"`
 }
 
 // Handle places one confirmed proposal, once. It is safe to call twice for
@@ -805,6 +815,9 @@ func (e *Executor) placeConfirmed(ctx context.Context, p *Proposal) (string, res
 	if err != nil || t.Hash == "" || t.Hash != p.Hash || orderplan.Hash(t) != t.Hash {
 		return StatusFailed, resultDoc{Error: "not placed: the ticket does not match the one confirmed"}
 	}
+	if t.Replaces != nil {
+		return e.replaceConfirmed(ctx, p, t)
+	}
 	if _, armed := t.Armed(); armed {
 		// Nothing goes to the exchange now: the bar that arms it places it,
 		// checked again then.
@@ -831,6 +844,12 @@ func (e *Executor) placeConfirmed(ctx context.Context, p *Proposal) (string, res
 	if err := e.journal.StartedOpen(p.ID, t.Hash); err != nil {
 		return StatusFailed, resultDoc{Error: "not placed: the local journal could not be written (" + err.Error() + ")"}
 	}
+	return e.open(ctx, p, t, v)
+}
+
+// open places a confirmed ticket whose placing was written down: the entry
+// with its stop and targets, then followed.
+func (e *Executor) open(ctx context.Context, p *Proposal, t orderplan.Ticket, v orderexec.Venue) (string, resultDoc) {
 	res, err := orderexec.Open(ctx, v, t, e.openOptions("ai-order", "proposal", p.ID))
 	if res != nil {
 		// The failsafe's closing order too: without it the live console kept
@@ -902,6 +921,13 @@ func (e *Executor) recoverStarted(ctx context.Context, id string) {
 	}
 	doc := resultDoc{Recovered: true}
 	status := StatusFailed
+	if pl, ok := e.armedPlan(id); ok {
+		// It was kept, armed, before this computer stopped: so it is, known
+		// for sure (nothing to check on the exchange).
+		cond, _ := pl.Ticket.Armed()
+		e.report(ctx, id, StatusPlaced, resultDoc{Armed: &ArmedDoc{When: cond.Text(), Until: pl.Expires}, Replaced: replacedOf(p)})
+		return
+	}
 	v, err := e.venues(ctx, p.Pair)
 	if err == nil {
 		var a orderplan.Account
@@ -915,6 +941,9 @@ func (e *Executor) recoverStarted(ctx context.Context, id string) {
 	}
 	if err != nil {
 		doc.Error = fmt.Sprintf("this computer stopped while placing it, and %s could not be read (%v): check %s on the exchange", e.cfg.Venue, err, p.Pair)
+	}
+	if r := replacedOf(p); r != "" {
+		doc.Error += fmt.Sprintf("; it replaces %s: check whether that one still rests", r)
 	}
 	e.report(ctx, id, status, doc)
 }

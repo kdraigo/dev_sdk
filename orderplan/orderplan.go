@@ -75,6 +75,20 @@ type Plan struct {
 	StopRules []StopRule
 	// Trail moves the stop after each closed bar once it started.
 	Trail *Trail
+	// Replaces is the entry this order takes the place of (F3): one approval
+	// cancels it and places this one. The order manager fills it in.
+	Replaces *Replaced
+}
+
+// Replaced is the resting or armed entry an order replaces, as it was when
+// the order was built: the card shows it, the hash binds it.
+type Replaced struct {
+	// ID is the exchange's order id, or armed:<plan> for an armed entry.
+	ID    string  `json:"id"`
+	Side  Side    `json:"side"`
+	Qty   float64 `json:"qty"`
+	Price float64 `json:"price"`
+	Armed bool    `json:"armed,omitempty"`
 }
 
 // Market is the contract's rules and price now, read from the exchange.
@@ -227,6 +241,9 @@ type Ticket struct {
 	// Trail moves the stop after each closed bar of its timeframe once it
 	// started; the order manager follows it.
 	Trail *Trail `json:"trail,omitempty"`
+	// Replaces is the entry this order replaces: the order manager cancels
+	// it (or ends it, armed) before placing this one.
+	Replaces *Replaced `json:"replaces,omitempty"`
 }
 
 // Build sizes the plan and checks it. A ticket with OK false must not be
@@ -234,7 +251,7 @@ type Ticket struct {
 func Build(p Plan, m Market, a Account, l Limits) Ticket {
 	t := Ticket{
 		Venue: p.Venue, Symbol: strings.ToUpper(p.Symbol), Side: p.Side, EntryType: p.EntryType,
-		Leverage: l.Leverage, Mark: m.Mark, TickSize: m.TickSize, StepSize: m.StepSize,
+		Leverage: l.Leverage, Mark: m.Mark, TickSize: m.TickSize, StepSize: m.StepSize, Replaces: p.Replaces,
 	}
 	c := &checks{}
 
@@ -522,9 +539,19 @@ func Hash(t Ticket) string {
 		"v1", t.Venue, t.Symbol, string(t.Side), string(t.EntryType), fmtStep(t.Entry, t.TickSize),
 		fmtStep(t.Qty, t.StepSize), fmtStep(t.Stop, t.TickSize), fmtStep(t.Target, t.TickSize),
 		strconv.FormatFloat(t.Leverage, 'f', -1, 64), fmtStep(t.Mark, t.TickSize),
-	}, "|") + targetsHash(t) + conditionsHash(t) + stopRulesHash(t) + trailHash(t)
+	}, "|") + targetsHash(t) + conditionsHash(t) + stopRulesHash(t) + trailHash(t) + replacesHash(t)
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
+}
+
+// replacesHash binds the entry an order replaces; nothing without one, so
+// every other ticket keeps its hash.
+func replacesHash(t Ticket) string {
+	r := t.Replaces
+	if r == nil {
+		return ""
+	}
+	return "|replaces:" + strings.Join([]string{r.ID, string(r.Side), fmtStep(r.Qty, t.StepSize), fmtStep(r.Price, t.TickSize), strconv.FormatBool(r.Armed)}, ",")
 }
 
 // VerifyShape is what can be checked without the account or the exchange: the
@@ -554,6 +581,10 @@ func VerifyShape(t Ticket) []Check {
 	conditionsShape(c, t)
 	stopRulesShape(c, t)
 	trailShape(c, t)
+	if t.Replaces != nil {
+		c.add("replaces", t.Replaces.ID != "" && (t.Replaces.Side == Long || t.Replaces.Side == Short) && t.Replaces.Qty > 0 && t.Replaces.Price > 0,
+			"the entry it replaces is named, with its side, size and price")
+	}
 	c.add("checks", Passed(t.Checks), "every check passed when the ticket was built")
 	return c.list
 }

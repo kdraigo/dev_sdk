@@ -38,6 +38,8 @@ type exchange struct {
 	orders    map[string]*types.Order
 	targetErr error
 	cancelErr error
+	// cancelDrops: a cancelled order leaves open, as on the exchange.
+	cancelDrops bool
 	// numbered: stops and targets get ids of their own (sl-2, tp-3, …).
 	numbered bool
 	// bars: closed bars by timeframe, as GetHistoricalCandles serves them;
@@ -105,6 +107,15 @@ func (x *exchange) CancelOrder(_ context.Context, _, _, id string) error {
 		return x.cancelErr
 	}
 	x.cancelled = append(x.cancelled, id)
+	if x.cancelDrops {
+		kept := x.open[:0:0]
+		for _, o := range x.open {
+			if o.ID != id {
+				kept = append(kept, o)
+			}
+		}
+		x.open = kept
+	}
 	return nil
 }
 func (x *exchange) GetOrder(_ context.Context, _, _, id string) (*types.Order, error) {
