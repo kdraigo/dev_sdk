@@ -1,6 +1,33 @@
 package indicators
 
-import "errors"
+import (
+	"errors"
+	"math"
+)
+
+// badParams is the requirement of a call whose parameters TA-Lib refuses.
+const badParams = math.MaxInt
+
+// lookback takes the result of one of TA-Lib's Lookback functions: the number
+// of bars before an indicator's first value.
+func lookback(bars int, err error) int {
+	if err != nil {
+		return badParams
+	}
+	return bars
+}
+
+// checkHistory reports whether an indicator that needs more than required bars
+// has a value on the newest of n bars.
+func checkHistory(n, required int) error {
+	if required == badParams {
+		return errors.New("invalid indicator parameters")
+	}
+	if n <= required {
+		return errors.New("not enough data for indicator calculation")
+	}
+	return nil
+}
 
 func (im *indicatorManager) getPoints(exchange, symbol, pointType string, requiredPeriod int) ([]float64, error) {
 	im.guard.RLock()
@@ -27,8 +54,8 @@ func (im *indicatorManager) getPoints(exchange, symbol, pointType string, requir
 		points = symbolPoints.Volume
 	}
 
-	if len(points) <= requiredPeriod {
-		return nil, errors.New("not enough data for indicator calculation")
+	if err := checkHistory(len(points), requiredPeriod); err != nil {
+		return nil, err
 	}
 
 	return points, nil
@@ -48,8 +75,8 @@ func (im *indicatorManager) getOHLC(exchange, symbol string, requiredPeriod int)
 		return nil, nil, nil, nil, errors.New("invalid symbol")
 	}
 
-	if len(symbolPoints.Close) <= requiredPeriod {
-		return nil, nil, nil, nil, errors.New("not enough data for indicator calculation")
+	if err := checkHistory(len(symbolPoints.Close), requiredPeriod); err != nil {
+		return nil, nil, nil, nil, err
 	}
 
 	return symbolPoints.Open, symbolPoints.High, symbolPoints.Low, symbolPoints.Close, nil
@@ -69,8 +96,8 @@ func (im *indicatorManager) getHLC(exchange, symbol string, requiredPeriod int) 
 		return nil, nil, nil, errors.New("invalid symbol")
 	}
 
-	if len(symbolPoints.Close) <= requiredPeriod {
-		return nil, nil, nil, errors.New("not enough data for indicator calculation")
+	if err := checkHistory(len(symbolPoints.Close), requiredPeriod); err != nil {
+		return nil, nil, nil, err
 	}
 
 	return symbolPoints.High, symbolPoints.Low, symbolPoints.Close, nil
@@ -90,8 +117,8 @@ func (im *indicatorManager) getHL(exchange, symbol string, requiredPeriod int) (
 		return nil, nil, errors.New("invalid symbol")
 	}
 
-	if len(symbolPoints.Close) <= requiredPeriod {
-		return nil, nil, errors.New("not enough data for indicator calculation")
+	if err := checkHistory(len(symbolPoints.Close), requiredPeriod); err != nil {
+		return nil, nil, err
 	}
 
 	return symbolPoints.High, symbolPoints.Low, nil
@@ -111,8 +138,8 @@ func (im *indicatorManager) getHLCV(exchange, symbol string, requiredPeriod int)
 		return nil, nil, nil, nil, errors.New("invalid symbol")
 	}
 
-	if len(symbolPoints.Close) <= requiredPeriod {
-		return nil, nil, nil, nil, errors.New("not enough data for indicator calculation")
+	if err := checkHistory(len(symbolPoints.Close), requiredPeriod); err != nil {
+		return nil, nil, nil, nil, err
 	}
 
 	return symbolPoints.High, symbolPoints.Low, symbolPoints.Close, symbolPoints.Volume, nil
@@ -132,8 +159,8 @@ func (im *indicatorManager) getOHLCV(exchange, symbol string, requiredPeriod int
 		return nil, nil, nil, nil, nil, errors.New("invalid symbol")
 	}
 
-	if len(symbolPoints.Close) <= requiredPeriod {
-		return nil, nil, nil, nil, nil, errors.New("not enough data for indicator calculation")
+	if err := checkHistory(len(symbolPoints.Close), requiredPeriod); err != nil {
+		return nil, nil, nil, nil, nil, err
 	}
 
 	return symbolPoints.Open, symbolPoints.High, symbolPoints.Low, symbolPoints.Close, symbolPoints.Volume, nil
