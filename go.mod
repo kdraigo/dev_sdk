@@ -7,10 +7,10 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/hirokisan/bybit/v2 v2.39.0
-	github.com/markcheno/go-talib v0.0.0-20250114000313-ec55a20c902f
 	github.com/sirupsen/logrus v1.9.4
 	github.com/stretchr/testify v1.10.0
 	gopkg.in/yaml.v3 v3.0.1
+	ta-lib.github.io/go v0.8.4
 )
 
 require (

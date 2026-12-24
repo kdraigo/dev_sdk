@@ -1,5 +1,7 @@
 package indicators
 
+import "errors"
+
 type IndicatorsCalculatorGen interface {
 	BB(exchange string, symbol string, pointType string, period int, deviation float64, maType MaType) ([]float64, []float64, []float64, error)
 	DEMA(exchange string, symbol string, pointType string, period int) ([]float64, error)
@@ -101,7 +103,7 @@ type IndicatorsCalculatorGen interface {
 }
 
 func (im *indicatorManager) BB(exchange string, symbol string, pointType string, period int, deviation float64, maType MaType) ([]float64, []float64, []float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.BBANDSLookback(period, deviation, deviation, maType))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -113,7 +115,7 @@ func (im *indicatorManager) BB(exchange string, symbol string, pointType string,
 }
 
 func (im *indicatorManager) DEMA(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.DEMALookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -125,7 +127,7 @@ func (im *indicatorManager) DEMA(exchange string, symbol string, pointType strin
 }
 
 func (im *indicatorManager) EMA(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.EMALookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -137,7 +139,7 @@ func (im *indicatorManager) EMA(exchange string, symbol string, pointType string
 }
 
 func (im *indicatorManager) HTTrendline(exchange string, symbol string, pointType string) ([]float64, error) {
-	reqPeriod := 1
+	reqPeriod := lookback(core.HT_TRENDLINELookback())
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
 		return nil, err
@@ -148,7 +150,7 @@ func (im *indicatorManager) HTTrendline(exchange string, symbol string, pointTyp
 }
 
 func (im *indicatorManager) KAMA(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.KAMALookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -160,7 +162,7 @@ func (im *indicatorManager) KAMA(exchange string, symbol string, pointType strin
 }
 
 func (im *indicatorManager) MA(exchange string, symbol string, pointType string, period int, maType MaType) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.MALookback(period, maType))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -172,7 +174,7 @@ func (im *indicatorManager) MA(exchange string, symbol string, pointType string,
 }
 
 func (im *indicatorManager) MAMA(exchange string, symbol string, pointType string, fastLimit float64, slowLimit float64) ([]float64, []float64, error) {
-	reqPeriod := 1
+	reqPeriod := lookback(core.MAMALookback(fastLimit, slowLimit))
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
 		return nil, nil, err
@@ -183,14 +185,15 @@ func (im *indicatorManager) MAMA(exchange string, symbol string, pointType strin
 }
 
 func (im *indicatorManager) MaVp(exchange string, symbol string, pointType string, periods []float64, minPeriod int, maxPeriod int, maType MaType) ([]float64, error) {
-	reqPeriod := minPeriod
-	if maxPeriod > reqPeriod {
-		reqPeriod = maxPeriod
-	}
+	reqPeriod := lookback(core.MAVPLookback(minPeriod, maxPeriod, maType))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
 		return nil, err
+	}
+
+	if len(periods) != len(points) {
+		return nil, errors.New("periods needs one value per candle")
 	}
 
 	res := MaVp(points, periods, minPeriod, maxPeriod, maType)
@@ -198,7 +201,7 @@ func (im *indicatorManager) MaVp(exchange string, symbol string, pointType strin
 }
 
 func (im *indicatorManager) MidPoint(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.MIDPOINTLookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -210,7 +213,7 @@ func (im *indicatorManager) MidPoint(exchange string, symbol string, pointType s
 }
 
 func (im *indicatorManager) MidPrice(exchange string, symbol string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.MIDPRICELookback(period))
 
 	high, low, err := im.getHL(exchange, symbol, reqPeriod)
 	if err != nil {
@@ -222,7 +225,7 @@ func (im *indicatorManager) MidPrice(exchange string, symbol string, period int)
 }
 
 func (im *indicatorManager) SAR(exchange string, symbol string, acceleration float64, maximum float64) ([]float64, error) {
-	reqPeriod := 1
+	reqPeriod := lookback(core.SARLookback(acceleration, maximum))
 	high, low, err := im.getHL(exchange, symbol, reqPeriod)
 	if err != nil {
 		return nil, err
@@ -233,7 +236,7 @@ func (im *indicatorManager) SAR(exchange string, symbol string, acceleration flo
 }
 
 func (im *indicatorManager) SARExt(exchange string, symbol string, startValue float64, offsetOnReverse float64, accelerationInitLong float64, accelerationLong float64, accelerationMaxLong float64, accelerationInitShort float64, accelerationShort float64, accelerationMaxShort float64) ([]float64, error) {
-	reqPeriod := 1
+	reqPeriod := lookback(core.SAREXTLookback(startValue, offsetOnReverse, accelerationInitLong, accelerationLong, accelerationMaxLong, accelerationInitShort, accelerationShort, accelerationMaxShort))
 	high, low, err := im.getHL(exchange, symbol, reqPeriod)
 	if err != nil {
 		return nil, err
@@ -244,7 +247,7 @@ func (im *indicatorManager) SARExt(exchange string, symbol string, startValue fl
 }
 
 func (im *indicatorManager) SMA(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.SMALookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -256,7 +259,7 @@ func (im *indicatorManager) SMA(exchange string, symbol string, pointType string
 }
 
 func (im *indicatorManager) T3(exchange string, symbol string, pointType string, period int, vFactor float64) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.T3Lookback(period, vFactor))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -268,7 +271,7 @@ func (im *indicatorManager) T3(exchange string, symbol string, pointType string,
 }
 
 func (im *indicatorManager) TEMA(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.TEMALookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -280,7 +283,7 @@ func (im *indicatorManager) TEMA(exchange string, symbol string, pointType strin
 }
 
 func (im *indicatorManager) TRIMA(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.TRIMALookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -292,7 +295,7 @@ func (im *indicatorManager) TRIMA(exchange string, symbol string, pointType stri
 }
 
 func (im *indicatorManager) WMA(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.WMALookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -304,7 +307,7 @@ func (im *indicatorManager) WMA(exchange string, symbol string, pointType string
 }
 
 func (im *indicatorManager) ADX(exchange string, symbol string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.ADXLookback(period))
 
 	high, low, closePrices, err := im.getHLC(exchange, symbol, reqPeriod)
 	if err != nil {
@@ -316,7 +319,7 @@ func (im *indicatorManager) ADX(exchange string, symbol string, period int) ([]f
 }
 
 func (im *indicatorManager) ADXR(exchange string, symbol string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.ADXRLookback(period))
 
 	high, low, closePrices, err := im.getHLC(exchange, symbol, reqPeriod)
 	if err != nil {
@@ -328,10 +331,7 @@ func (im *indicatorManager) ADXR(exchange string, symbol string, period int) ([]
 }
 
 func (im *indicatorManager) APO(exchange string, symbol string, pointType string, fastPeriod int, slowPeriod int, maType MaType) ([]float64, error) {
-	reqPeriod := fastPeriod
-	if slowPeriod > reqPeriod {
-		reqPeriod = slowPeriod
-	}
+	reqPeriod := lookback(core.APOLookback(fastPeriod, slowPeriod, maType))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -343,7 +343,7 @@ func (im *indicatorManager) APO(exchange string, symbol string, pointType string
 }
 
 func (im *indicatorManager) Aroon(exchange string, symbol string, period int) ([]float64, []float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.AROONLookback(period))
 
 	high, low, err := im.getHL(exchange, symbol, reqPeriod)
 	if err != nil {
@@ -355,7 +355,7 @@ func (im *indicatorManager) Aroon(exchange string, symbol string, period int) ([
 }
 
 func (im *indicatorManager) AroonOsc(exchange string, symbol string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.AROONOSCLookback(period))
 
 	high, low, err := im.getHL(exchange, symbol, reqPeriod)
 	if err != nil {
@@ -378,7 +378,7 @@ func (im *indicatorManager) BOP(exchange string, symbol string) ([]float64, erro
 }
 
 func (im *indicatorManager) CMO(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.CMOLookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -390,7 +390,7 @@ func (im *indicatorManager) CMO(exchange string, symbol string, pointType string
 }
 
 func (im *indicatorManager) CCI(exchange string, symbol string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.CCILookback(period))
 
 	high, low, closePrices, err := im.getHLC(exchange, symbol, reqPeriod)
 	if err != nil {
@@ -402,7 +402,7 @@ func (im *indicatorManager) CCI(exchange string, symbol string, period int) ([]f
 }
 
 func (im *indicatorManager) DX(exchange string, symbol string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.DXLookback(period))
 
 	high, low, closePrices, err := im.getHLC(exchange, symbol, reqPeriod)
 	if err != nil {
@@ -414,13 +414,7 @@ func (im *indicatorManager) DX(exchange string, symbol string, period int) ([]fl
 }
 
 func (im *indicatorManager) MACD(exchange string, symbol string, pointType string, fastPeriod int, slowPeriod int, signalPeriod int) ([]float64, []float64, []float64, error) {
-	reqPeriod := fastPeriod
-	if slowPeriod > reqPeriod {
-		reqPeriod = slowPeriod
-	}
-	if signalPeriod > reqPeriod {
-		reqPeriod = signalPeriod
-	}
+	reqPeriod := lookback(core.MACDLookback(fastPeriod, slowPeriod, signalPeriod))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -432,13 +426,7 @@ func (im *indicatorManager) MACD(exchange string, symbol string, pointType strin
 }
 
 func (im *indicatorManager) MACDExt(exchange string, symbol string, pointType string, fastPeriod int, fastMAType MaType, slowPeriod int, slowMAType MaType, signalPeriod int, signalMAType MaType) ([]float64, []float64, []float64, error) {
-	reqPeriod := fastPeriod
-	if slowPeriod > reqPeriod {
-		reqPeriod = slowPeriod
-	}
-	if signalPeriod > reqPeriod {
-		reqPeriod = signalPeriod
-	}
+	reqPeriod := lookback(core.MACDEXTLookback(fastPeriod, fastMAType, slowPeriod, slowMAType, signalPeriod, signalMAType))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -450,7 +438,7 @@ func (im *indicatorManager) MACDExt(exchange string, symbol string, pointType st
 }
 
 func (im *indicatorManager) MACDFix(exchange string, symbol string, pointType string, signalPeriod int) ([]float64, []float64, []float64, error) {
-	reqPeriod := signalPeriod
+	reqPeriod := lookback(core.MACDFIXLookback(signalPeriod))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -462,7 +450,7 @@ func (im *indicatorManager) MACDFix(exchange string, symbol string, pointType st
 }
 
 func (im *indicatorManager) MinusDI(exchange string, symbol string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.MINUS_DILookback(period))
 
 	high, low, closePrices, err := im.getHLC(exchange, symbol, reqPeriod)
 	if err != nil {
@@ -474,7 +462,7 @@ func (im *indicatorManager) MinusDI(exchange string, symbol string, period int) 
 }
 
 func (im *indicatorManager) MinusDM(exchange string, symbol string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.MINUS_DMLookback(period))
 
 	high, low, err := im.getHL(exchange, symbol, reqPeriod)
 	if err != nil {
@@ -486,7 +474,7 @@ func (im *indicatorManager) MinusDM(exchange string, symbol string, period int) 
 }
 
 func (im *indicatorManager) MFI(exchange string, symbol string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.MFILookback(period))
 
 	high, low, closePrices, volume, err := im.getHLCV(exchange, symbol, reqPeriod)
 	if err != nil {
@@ -498,7 +486,7 @@ func (im *indicatorManager) MFI(exchange string, symbol string, period int) ([]f
 }
 
 func (im *indicatorManager) Momentum(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.MOMLookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -510,7 +498,7 @@ func (im *indicatorManager) Momentum(exchange string, symbol string, pointType s
 }
 
 func (im *indicatorManager) PlusDI(exchange string, symbol string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.PLUS_DILookback(period))
 
 	high, low, closePrices, err := im.getHLC(exchange, symbol, reqPeriod)
 	if err != nil {
@@ -522,7 +510,7 @@ func (im *indicatorManager) PlusDI(exchange string, symbol string, period int) (
 }
 
 func (im *indicatorManager) PlusDM(exchange string, symbol string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.PLUS_DMLookback(period))
 
 	high, low, err := im.getHL(exchange, symbol, reqPeriod)
 	if err != nil {
@@ -534,10 +522,7 @@ func (im *indicatorManager) PlusDM(exchange string, symbol string, period int) (
 }
 
 func (im *indicatorManager) PPO(exchange string, symbol string, pointType string, fastPeriod int, slowPeriod int, maType MaType) ([]float64, error) {
-	reqPeriod := fastPeriod
-	if slowPeriod > reqPeriod {
-		reqPeriod = slowPeriod
-	}
+	reqPeriod := lookback(core.PPOLookback(fastPeriod, slowPeriod, maType))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -549,7 +534,7 @@ func (im *indicatorManager) PPO(exchange string, symbol string, pointType string
 }
 
 func (im *indicatorManager) ROCP(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.ROCPLookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -561,7 +546,7 @@ func (im *indicatorManager) ROCP(exchange string, symbol string, pointType strin
 }
 
 func (im *indicatorManager) ROC(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.ROCLookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -573,7 +558,7 @@ func (im *indicatorManager) ROC(exchange string, symbol string, pointType string
 }
 
 func (im *indicatorManager) ROCR(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.ROCRLookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -585,7 +570,7 @@ func (im *indicatorManager) ROCR(exchange string, symbol string, pointType strin
 }
 
 func (im *indicatorManager) ROCR100(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.ROCR100Lookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -597,7 +582,7 @@ func (im *indicatorManager) ROCR100(exchange string, symbol string, pointType st
 }
 
 func (im *indicatorManager) RSI(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.RSILookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -609,13 +594,7 @@ func (im *indicatorManager) RSI(exchange string, symbol string, pointType string
 }
 
 func (im *indicatorManager) Stoch(exchange string, symbol string, fastKPeriod int, slowKPeriod int, slowKMAType MaType, slowDPeriod int, slowDMAType MaType) ([]float64, []float64, error) {
-	reqPeriod := fastKPeriod
-	if slowKPeriod > reqPeriod {
-		reqPeriod = slowKPeriod
-	}
-	if slowDPeriod > reqPeriod {
-		reqPeriod = slowDPeriod
-	}
+	reqPeriod := lookback(core.STOCHLookback(fastKPeriod, slowKPeriod, slowKMAType, slowDPeriod, slowDMAType))
 
 	high, low, closePrices, err := im.getHLC(exchange, symbol, reqPeriod)
 	if err != nil {
@@ -627,10 +606,7 @@ func (im *indicatorManager) Stoch(exchange string, symbol string, fastKPeriod in
 }
 
 func (im *indicatorManager) StochF(exchange string, symbol string, fastKPeriod int, fastDPeriod int, fastDMAType MaType) ([]float64, []float64, error) {
-	reqPeriod := fastKPeriod
-	if fastDPeriod > reqPeriod {
-		reqPeriod = fastDPeriod
-	}
+	reqPeriod := lookback(core.STOCHFLookback(fastKPeriod, fastDPeriod, fastDMAType))
 
 	high, low, closePrices, err := im.getHLC(exchange, symbol, reqPeriod)
 	if err != nil {
@@ -642,13 +618,7 @@ func (im *indicatorManager) StochF(exchange string, symbol string, fastKPeriod i
 }
 
 func (im *indicatorManager) StochRSI(exchange string, symbol string, pointType string, period int, fastKPeriod int, fastDPeriod int, fastDMAType MaType) ([]float64, []float64, error) {
-	reqPeriod := period
-	if fastKPeriod > reqPeriod {
-		reqPeriod = fastKPeriod
-	}
-	if fastDPeriod > reqPeriod {
-		reqPeriod = fastDPeriod
-	}
+	reqPeriod := lookback(core.STOCHRSILookback(period, fastKPeriod, fastDPeriod, fastDMAType))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -660,7 +630,7 @@ func (im *indicatorManager) StochRSI(exchange string, symbol string, pointType s
 }
 
 func (im *indicatorManager) Trix(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.TRIXLookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -672,13 +642,7 @@ func (im *indicatorManager) Trix(exchange string, symbol string, pointType strin
 }
 
 func (im *indicatorManager) UltOsc(exchange string, symbol string, period1 int, period2 int, period3 int) ([]float64, error) {
-	reqPeriod := period1
-	if period2 > reqPeriod {
-		reqPeriod = period2
-	}
-	if period3 > reqPeriod {
-		reqPeriod = period3
-	}
+	reqPeriod := lookback(core.ULTOSCLookback(period1, period2, period3))
 
 	high, low, closePrices, err := im.getHLC(exchange, symbol, reqPeriod)
 	if err != nil {
@@ -690,7 +654,7 @@ func (im *indicatorManager) UltOsc(exchange string, symbol string, period1 int, 
 }
 
 func (im *indicatorManager) WilliamsR(exchange string, symbol string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.WILLRLookback(period))
 
 	high, low, closePrices, err := im.getHLC(exchange, symbol, reqPeriod)
 	if err != nil {
@@ -713,10 +677,7 @@ func (im *indicatorManager) Ad(exchange string, symbol string) ([]float64, error
 }
 
 func (im *indicatorManager) AdOsc(exchange string, symbol string, fastPeriod int, slowPeriod int) ([]float64, error) {
-	reqPeriod := fastPeriod
-	if slowPeriod > reqPeriod {
-		reqPeriod = slowPeriod
-	}
+	reqPeriod := lookback(core.ADOSCLookback(fastPeriod, slowPeriod))
 
 	high, low, closePrices, volume, err := im.getHLCV(exchange, symbol, reqPeriod)
 	if err != nil {
@@ -743,7 +704,7 @@ func (im *indicatorManager) OBV(exchange string, symbol string, pointType string
 }
 
 func (im *indicatorManager) ATR(exchange string, symbol string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.ATRLookback(period))
 
 	high, low, closePrices, err := im.getHLC(exchange, symbol, reqPeriod)
 	if err != nil {
@@ -755,7 +716,7 @@ func (im *indicatorManager) ATR(exchange string, symbol string, period int) ([]f
 }
 
 func (im *indicatorManager) NATR(exchange string, symbol string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.NATRLookback(period))
 
 	high, low, closePrices, err := im.getHLC(exchange, symbol, reqPeriod)
 	if err != nil {
@@ -822,7 +783,7 @@ func (im *indicatorManager) WCLPrice(exchange string, symbol string) ([]float64,
 }
 
 func (im *indicatorManager) HTDcPeriod(exchange string, symbol string, pointType string) ([]float64, error) {
-	reqPeriod := 1
+	reqPeriod := lookback(core.HT_DCPERIODLookback())
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
 		return nil, err
@@ -833,7 +794,7 @@ func (im *indicatorManager) HTDcPeriod(exchange string, symbol string, pointType
 }
 
 func (im *indicatorManager) HTDcPhase(exchange string, symbol string, pointType string) ([]float64, error) {
-	reqPeriod := 1
+	reqPeriod := lookback(core.HT_DCPHASELookback())
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
 		return nil, err
@@ -844,7 +805,7 @@ func (im *indicatorManager) HTDcPhase(exchange string, symbol string, pointType 
 }
 
 func (im *indicatorManager) HTPhasor(exchange string, symbol string, pointType string) ([]float64, []float64, error) {
-	reqPeriod := 1
+	reqPeriod := lookback(core.HT_PHASORLookback())
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
 		return nil, nil, err
@@ -855,7 +816,7 @@ func (im *indicatorManager) HTPhasor(exchange string, symbol string, pointType s
 }
 
 func (im *indicatorManager) HTSine(exchange string, symbol string, pointType string) ([]float64, []float64, error) {
-	reqPeriod := 1
+	reqPeriod := lookback(core.HT_SINELookback())
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
 		return nil, nil, err
@@ -866,7 +827,7 @@ func (im *indicatorManager) HTSine(exchange string, symbol string, pointType str
 }
 
 func (im *indicatorManager) HTTrendMode(exchange string, symbol string, pointType string) ([]float64, error) {
-	reqPeriod := 1
+	reqPeriod := lookback(core.HT_TRENDMODELookback())
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
 		return nil, err
@@ -877,7 +838,7 @@ func (im *indicatorManager) HTTrendMode(exchange string, symbol string, pointTyp
 }
 
 func (im *indicatorManager) Beta(exchange string, symbol string, pointType0 string, pointType1 string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.BETALookback(period))
 
 	in0, err := im.getPoints(exchange, symbol, pointType0, reqPeriod)
 	if err != nil {
@@ -893,7 +854,7 @@ func (im *indicatorManager) Beta(exchange string, symbol string, pointType0 stri
 }
 
 func (im *indicatorManager) Correl(exchange string, symbol string, pointType0 string, pointType1 string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.CORRELLookback(period))
 
 	in0, err := im.getPoints(exchange, symbol, pointType0, reqPeriod)
 	if err != nil {
@@ -909,7 +870,7 @@ func (im *indicatorManager) Correl(exchange string, symbol string, pointType0 st
 }
 
 func (im *indicatorManager) LinearReg(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.LINEARREGLookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -921,7 +882,7 @@ func (im *indicatorManager) LinearReg(exchange string, symbol string, pointType 
 }
 
 func (im *indicatorManager) LinearRegAngle(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.LINEARREG_ANGLELookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -933,7 +894,7 @@ func (im *indicatorManager) LinearRegAngle(exchange string, symbol string, point
 }
 
 func (im *indicatorManager) LinearRegIntercept(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.LINEARREG_INTERCEPTLookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -945,7 +906,7 @@ func (im *indicatorManager) LinearRegIntercept(exchange string, symbol string, p
 }
 
 func (im *indicatorManager) LinearRegSlope(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.LINEARREG_SLOPELookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -957,7 +918,7 @@ func (im *indicatorManager) LinearRegSlope(exchange string, symbol string, point
 }
 
 func (im *indicatorManager) StdDev(exchange string, symbol string, pointType string, period int, nbDev float64) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.STDDEVLookback(period, nbDev))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -969,7 +930,7 @@ func (im *indicatorManager) StdDev(exchange string, symbol string, pointType str
 }
 
 func (im *indicatorManager) TSF(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.TSFLookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -981,7 +942,7 @@ func (im *indicatorManager) TSF(exchange string, symbol string, pointType string
 }
 
 func (im *indicatorManager) Var(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.VARLookback(period, 1))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -1188,7 +1149,7 @@ func (im *indicatorManager) Div(exchange string, symbol string, pointType0 strin
 }
 
 func (im *indicatorManager) Max(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.MAXLookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -1200,7 +1161,7 @@ func (im *indicatorManager) Max(exchange string, symbol string, pointType string
 }
 
 func (im *indicatorManager) MaxIndex(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.MAXINDEXLookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -1212,7 +1173,7 @@ func (im *indicatorManager) MaxIndex(exchange string, symbol string, pointType s
 }
 
 func (im *indicatorManager) Min(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.MINLookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -1224,7 +1185,7 @@ func (im *indicatorManager) Min(exchange string, symbol string, pointType string
 }
 
 func (im *indicatorManager) MinIndex(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.MININDEXLookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -1236,7 +1197,7 @@ func (im *indicatorManager) MinIndex(exchange string, symbol string, pointType s
 }
 
 func (im *indicatorManager) MinMax(exchange string, symbol string, pointType string, period int) ([]float64, []float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.MINMAXLookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -1248,7 +1209,7 @@ func (im *indicatorManager) MinMax(exchange string, symbol string, pointType str
 }
 
 func (im *indicatorManager) MinMaxIndex(exchange string, symbol string, pointType string, period int) ([]float64, []float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.MINMAXINDEXLookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
@@ -1290,7 +1251,7 @@ func (im *indicatorManager) Sub(exchange string, symbol string, pointType0 strin
 }
 
 func (im *indicatorManager) Sum(exchange string, symbol string, pointType string, period int) ([]float64, error) {
-	reqPeriod := period
+	reqPeriod := lookback(core.SUMLookback(period))
 
 	points, err := im.getPoints(exchange, symbol, pointType, reqPeriod)
 	if err != nil {
